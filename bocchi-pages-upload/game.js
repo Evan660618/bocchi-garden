@@ -181,6 +181,16 @@ function updateTurn(turn,target,dt,duration=turnTime) {
   turn.value=turn.from+(turn.target-turn.from)*easeMotion(turn.age/duration);
 }
 
+const ensembleExitDuration = 1.35;
+
+function ensembleOnStage(visual) {
+  return visual.ensemble || visual.time-visual.ensembleExit<ensembleExitDuration;
+}
+
+function isResidentAway(state,visual,friendId) {
+  return state.visitor?.id===friendId || ensembleOnStage(visual);
+}
+
 class GardenWalker {
   constructor(simulation) {
     this.simulation=simulation;
@@ -1255,21 +1265,95 @@ const GardenArt = (() => {
     c.restore();
   }
 
-  function companionImage(c,id,wave,lift,gait,direction,blink,gaze,nod) {
+  const companionScale=.43;
+  // Joints and clipping outlines in the original 288 × 424 atlas cells.
+  const companionWalks={
+    nijika:{
+      stride:55, reach:48, lift:28, bounce:8.5, arms:16, lean:.058, hip:356,
+      shoes:[121,163], split:141, legTop:354, legRight:182,
+      legSeam:[[100,355],[115,360],[144,365],[174,363],[182,361]],
+      hem:[[0,356],[87,356],[115,366],[150,371],[182,369],[212,360],[288,360]],
+      sleeves:[
+        [113,259,[[41,227],[57,223],[68,226],[72,233],[83,235],[86,253],[93,260],[119,245],
+          [122,261],[116,280],[105,299],[81,306],[40,304]]],
+        [165,255,[[163,246],[176,249],[188,276],[194,296],[201,324],[199,347],[174,348],
+          [171,328],[166,302],[161,277]]]
+      ]
+    },
+    ryo:{
+      stride:63, reach:50, lift:18, bounce:4, arms:9, lean:.046, hip:347,
+      shoes:[123,166], split:144, legTop:344, legRight:188,
+      legSeam:[[100,344],[114,348],[144,349],[188,347]],
+      hem:[[0,339],[93,339],[107,350],[151,354],[193,350],[202,339],[288,339]],
+      sleeves:[
+        [116,255,[[106,249],[118,251],[119,268],[114,292],[108,313],[106,345],[83,345],[78,307]]],
+        [183,255,[[180,249],[192,251],[221,306],[219,343],[194,345],[194,325],[187,302],[183,276]]]
+      ]
+    },
+    kita:{
+      stride:52, reach:45, lift:23, bounce:6, arms:11, lean:.045, hip:358,
+      shoes:[123,164], split:144, legTop:359, legRight:184,
+      legSeam:[[100,361],[110,364],[144,368],[172,365],[184,361]],
+      hem:[[0,355],[87,355],[109,368],[144,373],[177,368],[205,354],[288,354]],
+      sleeves:[
+        [118,256,[[116,245],[125,248],[118,273],[112,296],[110,326],[101,355],[69,352],
+          [66,334],[83,301],[96,276],[105,260]]],
+        [171,255,[[163,247],[175,247],[188,269],[207,304],[208,334],[198,346],[183,345],
+          [184,324],[179,300],[173,278]]]
+      ]
+    }
+  };
+
+  function traceCompanionPart(path,points,offset=0) {
+    path.moveTo(points[0][0]+offset,points[0][1]);
+    for (let i=1;i<points.length;i++) path.lineTo(points[i][0]+offset,points[i][1]);
+    path.closePath();
+  }
+
+  for (const walk of Object.values(companionWalks)) {
+    walk.legs=new Path2D();
+    traceCompanionPart(walk.legs,[...walk.legSeam,[walk.legRight,424],[100,424]]);
+    walk.body=new Path2D();
+    traceCompanionPart(walk.body,[[0,0],[288,0],...walk.hem.slice().reverse()]);
+    walk.sleeves=walk.sleeves.map(([x,y,points],index)=>{
+      const mask=new Path2D();
+      traceCompanionPart(walk.body,points);
+      traceCompanionPart(mask,points);
+      // Leave fabric under the torso at the shoulder and inner sleeve seam.
+      traceCompanionPart(mask,points,index===0?10:-10);
+      return {x,y,mask};
+    });
+  }
+
+  function companionFoot(walk,cycle,index,turn,motion) {
+    const phase=(cycle+index*.5)%1;
+    const swing=Math.max(0,(phase-.52)/.48);
+    const lift=Math.sin(swing*Math.PI);
+    const sweep=swing?easeMotion(swing)-.5:.5-phase/.52;
+    return {
+      x:walk.shoes[index]+sweep*walk.reach*turn*motion,
+      lift:lift**1.25*walk.lift*motion,
+      width:1+(.038*Math.sin(phase*TAU)-.038*lift)*motion,
+      roll:Math.sin(swing*TAU)*turn*motion*.17
+    };
+  }
+
+  function companionImage(c,id,wave,lift,walk,blink,gaze,nod) {
     const { columns, width, height, baseline }=GardenData.companionSprite;
     const start=columns.indexOf(id)*width;
-    const size=.43;
     const draw=(x,y,w,h,top=y,bottom=y+h)=>{
-      if (w>0 && h>0) c.drawImage(companionAtlas,start+x,y,w,h,
-        (x-width/2)*size,(top-baseline)*size,w*size,(bottom-top)*size);
+      if (w>0 && h>0) c.drawImage(companionAtlas,start+x,y,w,h,x,top,w,bottom-top);
     };
-    const upper=bottom=>{
+    const upper=(bottom,tilt=0)=>{
+      if (!blink && !gaze && !nod && !tilt) {
+        draw(0,0,width,bottom);
+        return;
+      }
       const neck=Math.min(246,bottom);
-      const pivot=(neck-baseline)*size;
       c.save();
-      c.translate(0,pivot);
-      c.transform(1,0,-gaze*.079,1-nod*.043,0,0);
-      c.translate(0,-pivot);
+      c.translate(width/2,neck);
+      c.transform(1,0,-gaze*.079+tilt,1-nod*.043,0,0);
+      c.translate(-width/2,-neck);
       if (blink) {
         const lid=17*blink;
         draw(0,0,width,157);
@@ -1279,21 +1363,66 @@ const GardenArt = (() => {
         draw(0,217,width,neck-217);
       } else draw(0,0,width,neck);
       c.restore();
-      draw(0,neck,width,bottom-neck);
+      // Overlap the neck row so transformed hair stays continuous at the shoulder.
+      const shoulder=Math.max(217,neck-2);
+      draw(0,shoulder,width,bottom-shoulder);
     };
+    c.save();
+    c.scale(companionScale,companionScale);
+    c.translate(-width/2,-baseline);
+    if (walk) {
+      const { rig, cycle, motion, turn, feet }=walk;
+      const weight=Math.sin(cycle*TAU)*motion;
+      const landing=Math.cos(cycle*TAU*2);
+      const bob=(.5-.5*landing)*rig.bounce*motion;
+      const lean=turn*motion*rig.lean+weight*.018;
+      const shift=weight*3+turn*motion*2;
+      const delay=Math.sin((cycle-.14)*TAU)*motion;
+      const step=(index)=>{
+        const foot=feet[index], shoe=rig.shoes[index];
+        const x=index===0?100:rig.split, right=index===0?rig.split:rig.legRight;
+        const y=rig.legTop, ankle=398;
+        c.save();
+        c.translate(shoe+shift,y-bob);
+        c.transform(1,0,(foot.x-shoe-shift)/(ankle-y),(ankle-y+bob-foot.lift)/(ankle-y),0,0);
+        c.translate(-shoe,-y);
+        c.clip(rig.legs);
+        draw(x,y,right-x,ankle-y+2);
+        c.restore();
+        c.save();
+        c.translate(foot.x,ankle-foot.lift);
+        c.rotate(foot.roll);
+        c.scale(foot.width,1);
+        c.translate(-shoe,-ankle);
+        draw(x,ankle-2,right-x,height-ankle+2);
+        c.restore();
+      };
+      const raised=feet[0].lift>feet[1].lift?0:1;
+      step(raised); step(1-raised);
+      c.translate(width/2+shift,rig.hip-bob);
+      c.rotate(lean);
+      c.scale(1-Math.abs(turn)*motion*.16,1+landing*motion*.009);
+      c.translate(-width/2,-rig.hip);
+      for (let i=0;i<rig.sleeves.length;i++) {
+        const arm=rig.sleeves[i], side=i===0?-1:1;
+        const swing=Math.sin((cycle+.19)*TAU)*side*motion;
+        c.save();
+        c.translate(arm.x,arm.y);
+        c.rotate(-swing*turn*rig.arms/94);
+        c.scale(1+swing*.035,1+swing*.055);
+        c.translate(-arm.x,-arm.y);
+        c.clip(arm.mask);
+        draw(0,218,width,141);
+        c.restore();
+      }
+      c.clip(rig.body,'evenodd');
+      upper(height,delay*.036-lean*.42);
+      c.restore();
+      return;
+    }
     if (!wave && !lift) {
-      if (gait) {
-        const knees=367, split=id==='nijika'?140:145;
-        upper(knees);
-        const step=(x,w,phase)=>{
-          const swing=phase*.048;
-          c.save();
-          c.transform(1,0,-swing*direction,1,swing*direction*(knees-baseline)*size,0);
-          draw(x,knees,w,height-knees,knees,height-Math.max(0,phase)*9);
-          c.restore();
-        };
-        step(0,split,gait); step(split,width-split,-gait);
-      } else upper(height);
+      upper(height);
+      c.restore();
       return;
     }
     // The arm bends inside a small window. Everything outside it uses the original sprite.
@@ -1309,6 +1438,7 @@ const GardenArt = (() => {
       draw(x,top,w,pivot-top,top,shifted);
       draw(x,pivot,w,bottom-pivot,shifted,bottom);
     }
+    c.restore();
   }
 
   function companion(c,x,y,scale,t,id,options) {
@@ -1317,7 +1447,14 @@ const GardenArt = (() => {
     const acting=gesture>=0 && gesture<companionActionTime;
     const age=reduced?1.1:gesture;
     const energy=acting ? easeMotion(age/.32)*easeMotion((companionActionTime-age)/.42) : 0;
-    const gait=reduced||!walking?0:Math.sin(stride===undefined?t*11:stride*TAU)*motion;
+    const turn=reduced?0:attention?.turn.value ?? (walking?direction:0);
+    const strideMotion=reduced || !walking || acting ? 0 : easeMotion(motion/.40);
+    const rig=companionWalks[id];
+    const cycle=stride ?? t*1.65;
+    const walk=strideMotion?{
+      rig,cycle,motion:strideMotion,turn,
+      feet:[companionFoot(rig,cycle,0,turn,strideMotion),companionFoot(rig,cycle,1,turn,strideMotion)]
+    }:null;
     const beat=reduced||!playing?0:Math.sin(t*Math.PI/.64);
     const idle=!walking && !acting && !playing && !reduced;
     const breathRate=id==='nijika'?2.6:id==='ryo'?1.65:2.1;
@@ -1336,16 +1473,28 @@ const GardenArt = (() => {
       Math.sin(age*(together?10:15))*energy*14+shift*Math.sin(t*3)*2.5) : 0;
     const lift=id==='kita' && !reduced ? energy*35+shift*12 : 0;
     const pop=id==='nijika' && !reduced && acting ? 5*energy*Math.sin(age*6.3)**2 : 0;
-    const rise=Math.abs(gait)*1.65+pop;
-    const gaze=reduced||acting||playing?0:attention?.turn.value ?? (walking ? direction*.6:0);
+    const gaze=acting||playing?0:turn;
     if (landscapeReady()) softShadow(c,x+14*scale,y+6*scale,37*scale,9*scale,.30,.18);
-    oval(c,x,y+1,(26-rise*.65)*scale,5.4*scale,'#4f594e56');
-    c.save(); c.translate(x-gait*.65*scale,y-rise*scale); c.scale(scale,scale);
-    c.rotate((reduced?0:walking?direction*motion*.019-gait*.023:0)+beat*.026+
+    oval(c,x,y+1,(26-pop*.65)*scale,5.4*scale,walk?'#4f594e38':'#4f594e56');
+    if (walk) {
+      for (const foot of walk.feet) {
+        const contact=1-foot.lift/rig.lift;
+        c.save();
+        c.globalAlpha*=contact*.64;
+        oval(c,x+(foot.x-GardenData.companionSprite.width/2)*companionScale*scale,
+          y+2,
+          (7+contact*2)*scale,2.5*scale,'#4f594e62');
+        c.restore();
+      }
+    }
+    c.save(); c.translate(x,y-pop*scale); c.scale(scale,scale);
+    if (!walk) {
+      c.rotate(beat*.026+
       (reduced?0:energy*(id==='nijika'?Math.sin(age*7)*.064:id==='kita'?-.045:.025))+
       shift*(id==='ryo'?.017:id==='kita'?-.026:.020)+gaze*.014+nod*gaze*.011);
-    c.scale(1-pulse*.38,1+pulse);
-    companionImage(c,id,wave,lift,gait,direction,blink,wave||lift?0:gaze,wave||lift?0:nod);
+      c.scale(1-pulse*.38,1+pulse);
+    }
+    companionImage(c,id,wave,lift,walk,blink,wave||lift?0:gaze,wave||lift?0:nod);
     if (playing || (acting && (id==='ryo' || together && id==='nijika'))) {
       c.save();
       if (!playing) c.globalAlpha*=energy;
@@ -2353,7 +2502,7 @@ const GardenArt = (() => {
     return {legs,distance,to:points.length?to:from};
   }
 
-  function alongVisit(route,progress,duration) {
+  function alongVisit(route,progress,duration,strideLength) {
     if (!route.distance) return [...route.to,false,0,1,0];
     const phase=Math.max(0,Math.min(1,progress));
     const walked=route.distance*easeMotion(phase);
@@ -2361,15 +2510,16 @@ const GardenArt = (() => {
     const u=(walked-leg.offset)/leg.length;
     const dx=leg.end[0]-leg.start[0], dy=leg.end[1]-leg.start[1];
     const pace=Math.min(1,6*phase*(1-phase)*route.distance/duration/138);
-    return [leg.start[0]+u*dx,leg.start[1]+u*dy,pace>.018,pace,dx<0?-1:1,walked/55];
+    return [leg.start[0]+u*dx,leg.start[1]+u*dy,pace>.018,pace,
+      Math.max(-1,Math.min(1,dx/(leg.length*.45))),walked/strideLength];
   }
 
   const visitorRoutes=new WeakMap();
-  function visitStroll(plan,age) {
+  function visitStroll(plan,age,strideLength) {
     let point=GardenData.visit.entrance;
     for (const {start,end,route} of plan) {
       if (age<start) break;
-      if (age<end) return alongVisit(route,(age-start)/(end-start),end-start);
+      if (age<end) return alongVisit(route,(age-start)/(end-start),end-start,strideLength);
       point=route.to;
     }
     return [...point,false,0,1,0];
@@ -2379,6 +2529,7 @@ const GardenArt = (() => {
     const v = s.visitor;
     if (!v || !Object.prototype.hasOwnProperty.call(GardenData.visitors,v.id)) return null;
     const who=GardenData.visitors[v.id];
+    const strideLength=companionWalks[v.id].stride;
     const timing=GardenData.visit, {age,remaining,departure}=timing.timing(v,s.time);
     let cached=visitorRoutes.get(v);
     if (!cached) {
@@ -2388,14 +2539,14 @@ const GardenArt = (() => {
       cached={plan};
       visitorRoutes.set(v,cached);
     }
-    if (remaining>=departure) return visitStroll(cached.plan,age);
+    if (remaining>=departure) return visitStroll(cached.plan,age,strideLength);
     const exitAt=age+remaining-departure;
     if (!cached.exit || Math.abs(cached.exitAt-exitAt)>.05) {
-      const [x,y]=visitStroll(cached.plan,exitAt);
+      const [x,y]=visitStroll(cached.plan,exitAt,strideLength);
       cached.exit=visitRoute([x,y],timing.entrance);
       cached.exitAt=exitAt;
     }
-    return alongVisit(cached.exit,1-remaining/departure,departure);
+    return alongVisit(cached.exit,1-remaining/departure,departure,strideLength);
   }
 
   function visitorBadgeY(y,id) {
@@ -2429,7 +2580,7 @@ const GardenArt = (() => {
   }
 
   function visitorAt(c,s,visual,x,y,index) {
-    if (visual.ensemble) return null;
+    if (ensembleOnStage(visual)) return null;
     const position=visitorPosition(s);
     if (!position) return null;
     const [vx,vy]=position, scale=playerSize(vy), dx=(x-vx)/scale, height=(vy-y)/scale;
@@ -2468,29 +2619,32 @@ const GardenArt = (() => {
     c.restore();
   }
 
-  function worldHit(x,y) {
+  function worldHit(x,y,s,visual) {
     const onMarker=(px,py,w=82)=>Math.abs(x-px)<w && y>=py-26 && y<=py+34;
     for (const {point,area} of GardenData.directionSigns) {
       if (onMarker(point[0],point[1]-43,70)) return {area,kind:'travel'};
     }
     for (const [area,place] of Object.entries(GardenData.outings)) {
       const [rx,ry]=place.resident;
-      if ((Math.abs(x-rx)<67 && y>ry-playerSize(ry)*182 && y<ry+22) ||
-          onMarker(rx,visitorBadgeY(ry,place.friend)-9)) return {area,kind:'resident'};
+      if (!isResidentAway(s,visual,place.friend) &&
+          ((Math.abs(x-rx)<67 && y>ry-playerSize(ry)*182 && y<ry+22) ||
+          onMarker(rx,visitorBadgeY(ry,place.friend)-9))) return {area,kind:'resident'};
       if (onMarker(...place.mark,90)) return {area,kind:'landmark'};
       if (place.feature && onMarker(...place.feature.mark,75)) return {area,kind:'feature'};
     }
     return null;
   }
 
-  function drawResident(c,t,v,reduced,area,place) {
+  function drawResident(c,t,s,v,reduced,area,place) {
     const [rx,ry]=place.resident, id=place.friend;
     const flash=v.outingMotion?.area===area?v.outingMotion:null;
     const sceneGesture=flash?t-flash.at:-1;
-    character(c,rx,ry,playerSize(ry),t,{
-      id,reduced,gesture:sceneGesture,together:flash?.kind==='together',attention:v.companionMotion.get(place)
-    });
-    badge(c,rx,visitorBadgeY(ry,id),GardenData.visitors[id].name,v.badgeColors);
+    if (!isResidentAway(s,v,id)) {
+      character(c,rx,ry,playerSize(ry),t,{
+        id,reduced,gesture:sceneGesture,together:flash?.kind==='together',attention:v.companionMotion.get(place)
+      });
+      badge(c,rx,visitorBadgeY(ry,id),GardenData.visitors[id].name,v.badgeColors);
+    }
     const [mx,my]=place.mark;
     const landmark=v.landmarkBadges.get(place.mark);
     badge(c,mx,my,place.label,v.badgeColors,landmark.opacity,landmark.bounds);
@@ -2513,12 +2667,12 @@ const GardenArt = (() => {
     }
   }
 
-  function stepDust(particles,x,y,step,strength,t) {
+  function stepDust(particles,x,y,step,strength,t,offset=5) {
     const side=step%2 ? 1 : -1;
     for (let i=0;i<(strength>.65?2:1);i++) {
       const seed=noise(step*3.1+i*17.3);
       particles.push({
-        x:x+side*(5+i*3),y:y+2,t,drift:(seed-.5)*13+side*4,
+        x:x+side*(offset+i*3),y:y+2,t,drift:(seed-.5)*13+side*4,
         life:.33+seed*.19,size:1.15+seed*.65,alpha:.18+strength*.19,warm:(step+i)%2===0
       });
     }
@@ -2541,8 +2695,10 @@ const GardenArt = (() => {
     const companions=visual.companionMotion;
     visual.stepDust=reduced?[]:visual.stepDust.filter(p=>t-p.t<p.life);
     const particles=visual.stepDust;
-    visual.visitor=visitorPosition(s);
-    const actors=Object.values(GardenData.outings).map(place=>({key:place,at:place.resident}));
+    visual.visitor=ensembleOnStage(visual)?null:visitorPosition(s);
+    const actors=Object.values(GardenData.outings)
+      .filter(place=>!isResidentAway(s,visual,place.friend))
+      .map(place=>({key:place,at:place.resident}));
     if (visual.visitor) actors.push({key:s.visitor,at:visual.visitor});
     let nearest=240, look=0;
     for (const {key,at:[cx,cy,moving,pace,direction,stride]} of actors) {
@@ -2551,14 +2707,17 @@ const GardenArt = (() => {
         turn:{value:0,from:0,target:0,age:turnTime},greet:Infinity,near:false,step:null
       };
       const dx=x-cx, distance=Math.hypot(dx,y-cy);
-      const near=!visual.ensemble && !walker.inBox && (distance<(stop.near?256:240));
+      const near=!walker.inBox && (distance<(stop.near?256:240));
       stop.greet=near && !walking && !reduced ? (stop.near?stop.greet+dt:0) : Infinity;
       stop.near=near && !walking && !reduced;
-      const turn=walking ? direction*.65 : near && Math.abs(dx)>7 ? Math.sign(dx) : near ? stop.turn.target : 0;
-      updateTurn(stop.turn,reduced?0:turn,dt,.18);
+      const turn=walking ? direction : near && Math.abs(dx)>12 ? Math.sign(dx) : 0;
+      updateTurn(stop.turn,reduced?0:turn,dt,.26);
       const step=walking?Math.floor(stride*2):null;
       if (!reduced && step!==null && stop.step!==null && step===stop.step+1 && pace>.14) {
-        stepDust(particles,cx,cy,step,.49);
+        const rig=companionWalks[key.id];
+        const foot=companionFoot(rig,step*.5,step%2,stop.turn.value,easeMotion(pace/.40));
+        const scale=playerSize(cy)*companionScale;
+        stepDust(particles,cx+(foot.x-GardenData.companionSprite.width/2)*scale,cy,step,.49,t,0);
       }
       stop.step=step;
       companions.set(key,stop);
@@ -2616,25 +2775,32 @@ const GardenArt = (() => {
     }
   }
 
+  function ensemblePlayerPosition(artist,index,visual,reduced) {
+    const ending=visual.ensemble?0:easeMotion((visual.time-visual.ensembleExit)/ensembleExitDuration);
+    const arrival=visual.ensemble && !reduced?easeMotion(visual.ensembleAge/1.26):1;
+    const entryDistance=38+index*8, exitDistance=58+index*12;
+    return {
+      x:artist.x-(1-arrival)*entryDistance+ending*exitDistance,
+      y:artist.y+(1-arrival)*16+ending*32,
+      arrival,ending,distance:visual.ensemble?arrival*entryDistance:ending*exitDistance
+    };
+  }
+
   function gardenEnsemble(c,walker,s,t,visual,reduced) {
     const { lead, players, title }=GardenData.ensemble;
     const playing=visual.ensemble;
-    const ending=playing?0:easeMotion((t-visual.ensembleExit)/1.35);
-    const arrival=playing && !reduced?easeMotion(visual.ensembleAge/1.26):1;
     if (playing) glow(c,278,461,185,'#ffe4a7',.19);
-    const cast=players.map((artist,index)=>({
-      ...artist,
-      x:artist.x-(1-arrival)*(38+index*8)+ending*(58+index*12),
-      y:artist.y+(1-arrival)*16+ending*32
-    }));
+    const cast=players.map((artist,index)=>({...artist,...ensemblePlayerPosition(artist,index,visual,reduced)}));
     cast.push({ ...walker.position, color: lead.color });
     cast.sort((a,b)=>a.y-b.y);
     for (const artist of cast) {
       if (artist.id) {
+        const {arrival,ending}=artist;
         c.save(); c.globalAlpha*=(.27+arrival*.73)*(1-ending);
         character(c,artist.x,artist.y,playerSize(artist.y),playing?visual.ensembleAge:t,{
           id:artist.id,playing:playing && arrival>.90,walking:arrival<.98 || ending>.01,
-          motion:Math.max(1-arrival,Math.sin(ending*Math.PI)),reduced
+          motion:Math.sin((playing?arrival:ending)*Math.PI)*.4,
+          stride:artist.distance/companionWalks[artist.id].stride,reduced
         });
         c.restore();
       }
@@ -3348,8 +3514,9 @@ const GardenArt = (() => {
     }
     }
     if (!reduced) drawStepDust(c,t,visual.stepDust);
-    if (homeVisible && s.map==='yard' && (visual.ensemble || (!reduced && t-visual.ensembleExit<1.35))) {
+    if (homeVisible && ensembleOnStage(visual)) {
       for (const sign of signs) drawDirectionSign(c,sign,visual);
+      for (const [id,place] of districts) drawResident(c,t,s,visual,reduced,id,place);
       if (painted) scenePlants(c,camera,-Infinity,walker.position.y);
       gardenEnsemble(c,walker,s,t,visual,reduced);
       if (painted) scenePlants(c,camera,walker.position.y,Infinity);
@@ -3378,7 +3545,7 @@ const GardenArt = (() => {
       for (const [id,place] of districts) {
         const [x,y]=place.resident;
         if (visual.night>.01 && x>camera.x-200 && x<right+200) glow(c,x+28,y-116,130,'#ffd18b',visual.night*.22);
-        cast.push({y,draw:()=>drawResident(c,t,visual,reduced,id,place)});
+        cast.push({y,draw:()=>drawResident(c,t,s,visual,reduced,id,place)});
       }
       cast.sort((a,b)=>a.y-b.y);
       let depth=-Infinity;
@@ -3448,7 +3615,7 @@ const GardenArt = (() => {
     return null;
   }
 
-  return { W,H,theme,mix,cropArt,makePaper,draw,plotAt,plotCenter,visitorAt,visitorPosition,worldHit,yardHit,playerSize,sprite,character,outfitNames,companionAtlas,landscapeReady,updateActors,badgeBounds };
+  return { W,H,theme,mix,cropArt,makePaper,draw,plotAt,plotCenter,visitorAt,visitorPosition,worldHit,yardHit,playerSize,sprite,character,outfitNames,companionAtlas,landscapeReady,updateActors,badgeBounds,ensemblePlayerPosition };
 })();
 
 (() => {
@@ -3495,7 +3662,9 @@ const GardenArt = (() => {
   const format = n => n.toLocaleString('zh-CN');
   const button = (label, action, id = '', opts = {}) => `<button class="button ${opts.className || ''}" type="button" data-do="${action}" data-id="${id}"${opts.disabled ? ' disabled' : ''}${opts.pressed !== undefined ? ` aria-pressed="${opts.pressed}"` : ''}>${label}</button>`;
   const cropIcon = id => `<canvas class="crop-icon" data-crop-icon="${id}" width="80" height="80" aria-hidden="true"></canvas>`;
-  const friendIcon = id => `<canvas class="friend-icon" data-friend-icon="${id}" width="112" height="132" aria-hidden="true"></canvas>`;
+  const friendPortraitSize = {width:112,height:132};
+  const outfitPortraitSize = {width:180,height:208};
+  const friendIcon = id => `<canvas class="friend-icon" data-friend-icon="${id}" width="${friendPortraitSize.width}" height="${friendPortraitSize.height}" aria-hidden="true"></canvas>`;
   const escapeText = value => value.replace(/[&<>]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[char]));
   const noteDate = new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'short',day:'numeric'});
   const canvas = $('field');
@@ -3592,7 +3761,7 @@ const GardenArt = (() => {
     camera, colors:{ ...GardenArt.theme[simulation.keyPeriod()] }, night:Number(simulation.keyPeriod()==='night'),
     dusk:Number(simulation.keyPeriod()==='dusk'), rain:Number(simulation.state.weather==='rain'),
     fog:Number(simulation.state.weather==='fog'), cold:coldStrength(), dust:Number(hasSunDust()), anomalyOpacity:0,
-    stepDust:[], companionMotion:new Map(), landmarkBadges:new Map(), yardEffects:{}
+    time:0, ensembleExit:-Infinity, stepDust:[], companionMotion:new Map(), landmarkBadges:new Map(), yardEffects:{}
   };
   for (const place of Object.values(D.outings)) {
     const points=[{mark:place.mark,point:place.landmark,label:place.label}];
@@ -3624,10 +3793,6 @@ const GardenArt = (() => {
     document.querySelectorAll('[data-icon]').forEach(el => updateIcon(el,el.dataset.icon));
     restoreHint();
     for (const dot of residentDots) placeMapDot(dot,...D.outings[dot.dataset.resident].resident);
-    for (const dot of ensembleDots) {
-      const artist=D.ensemble.players.find(artist=>artist.id===dot.dataset.player);
-      placeMapDot(dot,artist.x,artist.y);
-    }
     placeMapDot(mapRipe,...GardenWorld.farm);
     renderWaypoints();
     renderOverview();
@@ -3753,7 +3918,7 @@ const GardenArt = (() => {
     const now=simulation.now();
     const active=simulation.isEnsembleActive(now);
     const changed=active!==visual.ensemble;
-    if (!active && visual.ensemble) visual.ensembleExit=visualTime;
+    if (!active && visual.ensemble) visual.ensembleExit=reducedMotion.matches?-Infinity:visualTime;
     visual.ensemble=active;
     if (active) {
       visual.cold=0;
@@ -3900,8 +4065,9 @@ const GardenArt = (() => {
     if ((focused===waterFieldButton && !water) || (focused===harvestFieldButton && !harvest)) {
       (water?waterFieldButton:harvest?harvestFieldButton:canvas).focus({preventScroll:true});
     }
-    const ready=!visual.friendActivity && simulation.canTalk();
-    const invite=simulation.canInviteVisitor();
+    const onStage=ensembleOnStage(visual);
+    const ready=!onStage && !visual.friendActivity && simulation.canTalk();
+    const invite=!onStage && simulation.canInviteVisitor();
     const anomaly=simulation.activeAnomaly();
     const key=`${away}|${anomaly?.journal || ''}|${ready?s.visitor.id:''}|${invite}|${Boolean(s.iou)}|${s.equipped.includes('box')}:${s.sheltered}`;
     if(key===lastVisitorControl) return;
@@ -3937,19 +4103,46 @@ const GardenArt = (() => {
       GardenArt.cropArt(stamp.getContext('2d'),40,72,1.42,variant);
     });
     el.querySelectorAll('canvas[data-friend-icon]').forEach(stamp=>drawFriendPortrait(stamp));
+    const outfit=el.querySelector('#outfit-preview');
+    if (outfit) drawOutfitPortrait(outfit);
     if (restore) {
       const next = Array.from(el.querySelectorAll('button')).find(item=>!item.disabled && item.dataset.do===active.dataset.do && item.dataset.id===active.dataset.id);
       next?.focus({preventScroll:true});
     }
   }
 
+  function scaleCanvas(surface,c,width,height,dpr) {
+    const pixelWidth=Math.round(width*dpr), pixelHeight=Math.round(height*dpr);
+    if (surface.width!==pixelWidth) surface.width=pixelWidth;
+    if (surface.height!==pixelHeight) surface.height=pixelHeight;
+    c.setTransform(dpr,0,0,dpr,0,0);
+    c.imageSmoothingEnabled=true;
+    c.imageSmoothingQuality='high';
+  }
+
+  function portraitContext(stamp,{width,height}) {
+    const dpr=Math.min(3,Math.max(2,window.devicePixelRatio || 2));
+    const c=stamp.getContext('2d');
+    scaleCanvas(stamp,c,width,height,dpr);
+    c.clearRect(0,0,width,height);
+    return c;
+  }
+
   function drawFriendPortrait(stamp,animate=false) {
-    const c=stamp.getContext('2d'), id=stamp.dataset.friendIcon;
-    c.clearRect(0,0,stamp.width,stamp.height);
+    const c=portraitContext(stamp,friendPortraitSize), id=stamp.dataset.friendIcon;
     const action=simulation.outing?.friend===id?visual.outingMotion:visual.gesture?.id===id?visual.gesture:null;
     const gesture=animate && action ? visualTime-action.at : -1;
     GardenArt.character(c,56,125,.67,animate?visualTime:0,{id,reduced:!animate||reducedMotion.matches,gesture});
   }
+
+  function drawOutfitPortrait(stamp) {
+    const c=portraitContext(stamp,outfitPortraitSize);
+    GardenArt.sprite(c,90,196,1.24,walker.position.outfit,'idle',visualTime,reducedMotion.matches);
+  }
+
+  window.addEventListener('resize',()=>{
+    document.querySelectorAll('canvas[data-friend-icon]').forEach(stamp=>drawFriendPortrait(stamp));
+  });
 
   function playFriendGesture(id,audible=false) {
     visual.gesture={ id, at:visualTime, visit:simulation.state.visitor };
@@ -4005,11 +4198,12 @@ const GardenArt = (() => {
     syncJournalControls();
     if (outing) {
       const who=D.visitors[outing.friend];
+      const residentAway=isResidentAway(s,visual,outing.friend);
       const journalIds=[outing.journal,...(outing.feature?[outing.feature.journal]:[])];
       const found=journalIds.filter(id=>s.journal.includes(id)).length;
-      updateInner($('panel-head'),`${icon(outing.icon,'panel-symbol')}<div><h2>${outing.name}</h2><p>${who.name}在这里等你。</p></div>`);
+      updateInner($('panel-head'),`${icon(outing.icon,'panel-symbol')}<div><h2>${outing.name}</h2><p>${residentAway?residentAwayMessage(outing.friend):`${who.name}在这里等你。`}</p></div>`);
       updateInner(panelBody,`<div class="stack outing-places">
-        ${button(`${icon('chat')} 和${who.name}聊天`,'outing-walk','resident',{className:'outing-place'})}
+        ${residentAway?'':button(`${icon('chat')} 和${who.name}聊天`,'outing-walk','resident',{className:'outing-place'})}
         ${button(`${icon(outing.icon)} ${outing.label}`,'outing-walk','landmark',{className:'outing-place'})}
         ${outing.feature?button(`${icon(outing.feature.icon)} ${outing.feature.label}`,'outing-walk','feature',{
           className:'outing-place',disabled:outing.feature.kind==='tea' && simulation.teaRestRemaining()>0
@@ -4421,7 +4615,7 @@ const GardenArt = (() => {
     } else if(modal==='bocchi') {
       const outfits=Object.entries(GardenArt.outfitNames).map(([key,name])=>button(name,'outfit',key,{pressed:walker.position.outfit===key})).join('');
       html=head('波奇的动作','点地面走过去，按住 Shift 再点可小跑。拖过空田可以连续播种。')+
-        `<div class="bocchi-sheet"><canvas id="outfit-preview" width="180" height="208" aria-label="当前造型"></canvas><div><h3>服装</h3><div class="filters">${outfits}</div><h3>动作</h3><div class="actions">${button('招手','pose','wave')}${button('跳一下','pose','jump')}${button('原地弹琴','pose','guitar')}${button('停下','pose','idle')}</div></div></div>`;
+        `<div class="bocchi-sheet"><canvas id="outfit-preview" width="${outfitPortraitSize.width}" height="${outfitPortraitSize.height}" aria-label="当前造型"></canvas><div><h3>服装</h3><div class="filters">${outfits}</div><h3>动作</h3><div class="actions">${button('招手','pose','wave')}${button('跳一下','pose','jump')}${button('原地弹琴','pose','guitar')}${button('停下','pose','idle')}</div></div></div>`;
     } else if(modal==='reset') {
       html=head('重新开始小院？','这个浏览器里保存的作物、装扮、手账与伙伴留言等进度都将清空。');
       html+=`<div class="actions">${button('返回设置','settings')}${button('确认重置','reset','',{className:'danger'})}</div>`;
@@ -4440,7 +4634,7 @@ const GardenArt = (() => {
         </div>`;
     } else if(modal==='visit-menu') {
       html=head('邀请伙伴来串门');
-      if (simulation.canInviteVisitor()) {
+      if (!ensembleOnStage(visual) && simulation.canInviteVisitor()) {
         html+=`<div class="visit-invites">${Object.entries(D.visitors).map(([id,who])=>
           `<button class="button visit-card" type="button" data-do="visit-invite" data-id="${id}" style="--guest-paper:${who.paper}">${friendIcon(id)}<span>${who.name}</span></button>`).join('')}</div>`;
       } else html+='<p class="empty-text">等小院空下来，再邀请伙伴吧。</p>';
@@ -4697,7 +4891,7 @@ const GardenArt = (() => {
         break;
       case 'visit-menu': showModal('visit-menu'); break;
       case 'visit-invite':
-        if (simulation.inviteVisitor(id)) {
+        if (!ensembleOnStage(visual) && simulation.inviteVisitor(id)) {
           closeModal();
           if (window.matchMedia('(max-width: 920px)').matches) $('scene').scrollIntoView({block:'nearest'});
         }
@@ -4799,9 +4993,18 @@ const GardenArt = (() => {
     renderWaypoints();
   }
 
+  function residentAwayMessage(id) {
+    const name=D.visitors[id].name;
+    return ensembleOnStage(visual)
+      ? `${name}正在你的小院里和乐队伙伴们一起呢，快回去看看吧。`
+      : `${name}正在你的小院里串门呢，快回去看看吧。`;
+  }
+
   function walkOuting(id,run=false,area=simulation.state.map) {
     const map=D.outings[area];
     if (!map || visual.ensemble) return;
+    const residentAway=()=>isResidentAway(simulation.state,visual,map.friend);
+    if (id==='resident' && residentAway()) { message(residentAwayMessage(map.friend)); return; }
     const point=id==='resident' ? [map.resident[0]-97,map.resident[1]+35] :
       id==='landmark' ? map.landmark : id==='feature' ? map.feature?.point : null;
     if (!point) return;
@@ -4811,6 +5014,7 @@ const GardenArt = (() => {
     const arrive=()=>{
       switch (id) {
         case 'resident':
+          if (residentAway()) { message(residentAwayMessage(map.friend)); break; }
           visitorResponse='';
           visual.outingMotion={area,kind:'greet',at:visualTime};
           showModal('outing-talk');
@@ -4932,13 +5136,22 @@ const GardenArt = (() => {
     mapViewport.style.width=percent(GardenArt.W/camera.zoom/worldWidth);
     mapViewport.style.height=percent(GardenArt.H/camera.zoom/worldHeight);
     placeMapDot(mapBocchi,x,y);
-    const visitor=visual.ensemble?null:GardenArt.visitorPosition(s);
+    const onStage=ensembleOnStage(visual);
+    const visitor=onStage?null:GardenArt.visitorPosition(s);
     mapGuest.hidden=!visitor;
     if (visitor) {
       mapGuest.dataset.friend=s.visitor.id;
       placeMapDot(mapGuest,visitor[0],visitor[1]);
     }
-    for (const dot of ensembleDots) dot.hidden=!visual.ensemble;
+    for (const dot of residentDots) dot.hidden=isResidentAway(s,visual,dot.dataset.friend);
+    ensembleDots.forEach((dot,index)=>{
+      dot.hidden=!onStage;
+      if (onStage) {
+        const artist=D.ensemble.players[index];
+        const position=GardenArt.ensemblePlayerPosition(artist,index,visual,reducedMotion.matches);
+        placeMapDot(dot,position.x,position.y);
+      }
+    });
     const ripe=s.plots.filter(plot=>plot.crop && plot.form).length;
     mapRipe.hidden=!ripe;
     const label=`全景缩略条，镜头${mapPreview?`查看${mapAreas[mapPreview.id].name}`:'跟随波奇'}，波奇在${mapAreas[currentArea()]?.name ?? '小院'}${visitor?`，${D.visitors[s.visitor.id].name}来访`:''}，${ripe?`有 ${ripe} 格作物已成熟`:'暂无成熟作物'}。回到波奇`;
@@ -5027,7 +5240,7 @@ const GardenArt = (() => {
 
   function openVisitorDialogue(neighbor,run=false) {
     const { visitor, time }=simulation.state;
-    if (visual.friendActivity) return;
+    if (visual.friendActivity || ensembleOnStage(visual)) return;
     if (!simulation.canTalk(visitor)) {
       const arriving=visitor && D.visit.timing(visitor,time).age<D.visit.arrivalSeconds;
       message(arriving?'伙伴还在沿小径走来。':'这会儿无法和伙伴聊天。');
@@ -5048,7 +5261,7 @@ const GardenArt = (() => {
     leaveBox();
     const arrive=()=>{
       visitorApproach=null;
-      if (simulation.canTalk(visit)) interact();
+      if (!ensembleOnStage(visual) && simulation.canTalk(visit)) interact();
       else message('伙伴已经沿小径回去了。');
     };
     const side=walker.position.x<x?-1:1;
@@ -5140,7 +5353,7 @@ const GardenArt = (() => {
       investigateAnomaly();
       return;
     }
-    const place=GardenArt.worldHit(x,y);
+    const place=GardenArt.worldHit(x,y,s,visual);
     if (place) {
       if (place.kind==='travel') walkToArea(place.area,run);
       else walkOuting(place.kind,run,place.area);
@@ -5357,7 +5570,9 @@ const GardenArt = (() => {
     requestAnimationFrame(frame);
     if(document.hidden || restoringSave || now-lastDraw<15) return;
     const dt=Math.min(.12,Math.max(0,(now-lastFrame)/1000));
-    lastFrame=now; lastDraw=now; visualTime+=dt;
+    const wasOnStage=ensembleOnStage(visual);
+    lastFrame=now; lastDraw=now; visualTime+=dt; visual.time=visualTime;
+    if (reducedMotion.matches && !visual.ensemble) visual.ensembleExit=-Infinity;
     if (visual.outingMotion && visualTime-visual.outingMotion.at>=2.6) {
       delete visual.outingMotion;
       restoreHint();
@@ -5385,6 +5600,8 @@ const GardenArt = (() => {
     }
     if (simulation.state.map!==previousDistrict) {
       hover=-1; whisperDue=0; restoreHint(); renderPanel();
+    } else if (simulation.outing && wasOnStage!==ensembleOnStage(visual)) {
+      renderPanel();
     }
     updateCamera(dt);
     if (now>=nextNatureMix) {
@@ -5409,10 +5626,14 @@ const GardenArt = (() => {
     updateLandmarkBadges(dt);
     GardenArt.updateActors(walker,simulation.state,visualTime,visual,dt,reducedMotion.matches);
     if (fieldEffects.length) fieldEffects=fieldEffects.filter(effect=>visualTime-effect.at<1.4);
+    const canvasDpr=Math.min(2,window.devicePixelRatio || 1);
+    scaleCanvas(canvas,ctx,GardenArt.W,GardenArt.H,canvasDpr);
     GardenArt.draw(ctx,paper,simulation.state,visualTime,visual,keyboardMode?keyboardPlot:hover,fieldEffects,reducedMotion.matches,walker);
+    // Hit tests use logical world coordinates between frames.
+    ctx.setTransform(1,0,0,1,0,0);
     if (modal==='bocchi') {
-      const portrait=$('outfit-preview')?.getContext('2d');
-      if (portrait) { portrait.clearRect(0,0,180,208); GardenArt.sprite(portrait,90,196,1.24,walker.position.outfit,'idle',visualTime,reducedMotion.matches); }
+      const stamp=$('outfit-preview');
+      if (stamp) drawOutfitPortrait(stamp);
     } else if (modal==='visitor'||modal==='outing-talk') {
       const stamp=$('dialog-content').querySelector('[data-friend-icon]');
       if (stamp) drawFriendPortrait(stamp,true);

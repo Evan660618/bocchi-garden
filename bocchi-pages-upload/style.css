@@ -178,7 +178,7 @@ p, h1, h2, h3 { margin: 0; }
   background: #677557;
   box-shadow: 0 0 0 1px var(--frame-line);
 }
-#field { display: block; width: 100%; height: auto; touch-action: none; cursor: pointer; }
+#field { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; touch-action: none; cursor: pointer; }
 #field:focus-visible { outline-offset: -3px; }
 .scene-label-focus {
   position: absolute;
@@ -650,7 +650,7 @@ dialog::backdrop { background-color: var(--backdrop); transition: background-col
 }
 
 .bocchi-sheet { display: grid; grid-template-columns: 112px 1fr; gap: 13px; align-items: center; }
-.bocchi-sheet canvas { width: 100%; height: auto; border-radius: 13px; background: var(--wash); }
+.bocchi-sheet canvas { width: 100%; height: auto; aspect-ratio: 180 / 208; border-radius: 13px; background: var(--wash); }
 .bocchi-sheet h3 { font: 700 16px/1.4 var(--serif); margin-bottom: 6px; }
 .bocchi-sheet .filters { margin: 0 0 12px; }
 @media (max-width: 470px) { .bocchi-sheet { grid-template-columns: 80px 1fr; gap: 9px; } }
