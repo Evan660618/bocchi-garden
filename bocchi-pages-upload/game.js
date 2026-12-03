@@ -80,6 +80,9 @@ const GardenPaths = (() => {
     box(1692,214,2230,511),box(2298,295,2498,477),
     box(89,818,508,1058),box(832,853,882,1042),box(1114,843,1187,1047)
   ];
+  const dogField=[[475,294],[896,315],[856,592],[411,570]].map((a,i,points)=>({
+    a,b:points[(i+1)%points.length]
+  }));
   const {left,right,top,bottom}=GardenWorld.bounds;
   const insideBounds=([x,y])=>x>=left && x<=right && y>=top && y<=bottom;
   const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
@@ -124,19 +127,21 @@ const GardenPaths = (() => {
     return nearest;
   }
 
-  function clear(a,b) {
-    return !edges.some(polygon=>polygon.some(({a:p,b:q})=>
-      (cross(a,b,p)*cross(a,b,q)<0 && cross(p,q,a)*cross(p,q,b)<0) ||
-      onEdge(p,a,b) || onEdge(q,a,b) || onEdge(a,p,q) || onEdge(b,p,q)));
+  function clear(a,b,withField) {
+    const intersects=({a:p,b:q})=>(cross(a,b,p)*cross(a,b,q)<0 && cross(p,q,a)*cross(p,q,b)<0) ||
+      onEdge(p,a,b) || onEdge(q,a,b) || onEdge(a,p,q) || onEdge(b,p,q);
+    return !edges.some(polygon=>polygon.some(intersects)) && !(withField && dogField.some(intersects));
   }
   const corners=edges.flatMap(polygon=>polygon.map((edge,i)=>{
     const previous=polygon[(i+polygon.length-1)%polygon.length];
     return [edge.a[0]+(previous.nx+edge.nx)*7,edge.a[1]+(previous.ny+edge.ny)*7];
   })).filter(traversable);
 
-  function route(start,end) {
-    if (clear(start,end)) return [end];
+  function route(start,end,avoidField=false) {
+    const withField=avoidField && !inside(start,dogField) && !inside(end,dogField);
+    if (clear(start,end,withField)) return [end];
     const nodes=[start,end,...corners];
+    if (withField) nodes.push([467,286],[905,308],[865,606],[399,579]);
     const dist=nodes.map(()=>Infinity), prev=[], done=new Set(); dist[0]=0;
     while (done.size<nodes.length) {
       let next=-1;
@@ -144,7 +149,7 @@ const GardenPaths = (() => {
       if (next===1 || !Number.isFinite(dist[next])) break;
       done.add(next);
       nodes.forEach((point,i)=>{
-        if (done.has(i) || !clear(nodes[next],point)) return;
+        if (done.has(i) || !clear(nodes[next],point,withField)) return;
         const cost=dist[next]+Math.hypot(point[0]-nodes[next][0],point[1]-nodes[next][1]);
         if (cost<dist[i]) { dist[i]=cost; prev[i]=next; }
       });
@@ -164,7 +169,6 @@ function easeMotion(progress) {
 const turnTime = .12;
 const walkSettleTime = .15;
 const companionActionTime = 2.15;
-const mealActionTime = 1.72;
 const jumpActionTime = .95;
 const boxActionTime = .28;
 const farmActions = {
@@ -179,6 +183,30 @@ function updateTurn(turn,target,dt,duration=turnTime) {
   }
   turn.age=Math.min(duration,turn.age+dt);
   turn.value=turn.from+(turn.target-turn.from)*easeMotion(turn.age/duration);
+}
+
+function updateWalk(motion,walking,gait,speed,heading,dt) {
+  if (walking) {
+    motion.walkAge=motion.wasWalking?motion.walkAge+dt:dt;
+    motion.stopAge=0;
+    motion.walkGait=gait;
+    const strength=speed*easeMotion(motion.walkAge/.14);
+    motion.stride+=(strength-motion.stride)*(1-Math.exp(-dt*23));
+    const lean=.054*heading*motion.stride;
+    motion.lean+=(lean-motion.lean)*(1-Math.exp(-dt*22));
+  } else if (motion.stopAge<walkSettleTime) {
+    if (motion.wasWalking) {
+      motion.stopStride=motion.stride; motion.stopLean=motion.lean;
+      motion.stopGait=motion.walkGait;
+    }
+    motion.stopAge=Math.min(walkSettleTime,motion.stopAge+dt);
+    const settle=easeMotion(motion.stopAge/walkSettleTime);
+    motion.stride=motion.stopStride*(1-settle);
+    motion.lean=motion.stopLean*(1-settle);
+    const contact=Math.ceil(motion.stopGait*2)/2;
+    motion.walkGait=motion.stopGait+(contact-motion.stopGait)*settle;
+  }
+  motion.wasWalking=walking;
 }
 
 const ensembleExitDuration = 1.35;
@@ -342,10 +370,13 @@ class GardenWalker {
 
 const GardenArt = (() => {
   const {viewWidth:W,viewHeight:H}=GardenWorld;
+  const seasonDecor=GardenData.decor.filter(item=>item.season);
   const ink = '#6d6250';
   const TAU = Math.PI * 2;
   const companionAtlas = new Image();
   companionAtlas.src = GardenData.companionSprite.src;
+  const companionWalkAtlas = new Image();
+  companionWalkAtlas.src = GardenData.companionWalkSprite.src;
   const landscape=Object.fromEntries(['panorama','cottage','ferns','grass-detail'].map(id=>{
     const art=new Image();
     art.src=typeof GardenLandscapeSources==='object'
@@ -1266,93 +1297,289 @@ const GardenArt = (() => {
   }
 
   const companionScale=.43;
-  // Joints and clipping outlines in the original 288 × 424 atlas cells.
   const companionWalks={
-    nijika:{
-      stride:55, reach:48, lift:28, bounce:8.5, arms:16, lean:.058, hip:356,
-      shoes:[121,163], split:141, legTop:354, legRight:182,
-      legSeam:[[100,355],[115,360],[144,365],[174,363],[182,361]],
-      hem:[[0,356],[87,356],[115,366],[150,371],[182,369],[212,360],[288,360]],
-      sleeves:[
-        [113,259,[[41,227],[57,223],[68,226],[72,233],[83,235],[86,253],[93,260],[119,245],
-          [122,261],[116,280],[105,299],[81,306],[40,304]]],
-        [165,255,[[163,246],[176,249],[188,276],[194,296],[201,324],[199,347],[174,348],
-          [171,328],[166,302],[161,277]]]
-      ]
-    },
-    ryo:{
-      stride:63, reach:50, lift:18, bounce:4, arms:9, lean:.046, hip:347,
-      shoes:[123,166], split:144, legTop:344, legRight:188,
-      legSeam:[[100,344],[114,348],[144,349],[188,347]],
-      hem:[[0,339],[93,339],[107,350],[151,354],[193,350],[202,339],[288,339]],
-      sleeves:[
-        [116,255,[[106,249],[118,251],[119,268],[114,292],[108,313],[106,345],[83,345],[78,307]]],
-        [183,255,[[180,249],[192,251],[221,306],[219,343],[194,345],[194,325],[187,302],[183,276]]]
-      ]
-    },
-    kita:{
-      stride:52, reach:45, lift:23, bounce:6, arms:11, lean:.045, hip:358,
-      shoes:[123,164], split:144, legTop:359, legRight:184,
-      legSeam:[[100,361],[110,364],[144,368],[172,365],[184,361]],
-      hem:[[0,355],[87,355],[109,368],[144,373],[177,368],[205,354],[288,354]],
-      sleeves:[
-        [118,256,[[116,245],[125,248],[118,273],[112,296],[110,326],[101,355],[69,352],
-          [66,334],[83,301],[96,276],[105,260]]],
-        [171,255,[[163,247],[175,247],[188,269],[207,304],[208,334],[198,346],[183,345],
-          [184,324],[179,300],[173,278]]]
-      ]
-    }
+    nijika:{ stride:55, reach:1.07, lift:1.18, bounce:3.9, arms:1.13, lean:.064,
+      light:'#ffe8ad', hair:'#f4cf7d', dark:'#c38f53', coat:'#fff1da', shade:'#d5bfaa', shoes:'#825d48' },
+    ryo:{ stride:64, reach:1.17, lift:.76, bounce:1.9, arms:.76, lean:.037,
+      light:'#a3b8da', hair:'#627daa', dark:'#3c537e', coat:'#9ba4ba', shade:'#707b96', shoes:'#494746' },
+    kita:{ stride:51, reach:.99, lift:1.03, bounce:3.2, arms:1.04, lean:.052,
+      light:'#ffa494', hair:'#e0756d', dark:'#ab514f', coat:'#fff1dd', shade:'#d8bca6', shoes:'#875c45' }
   };
 
-  function traceCompanionPart(path,points,offset=0) {
-    path.moveTo(points[0][0]+offset,points[0][1]);
-    for (let i=1;i<points.length;i++) path.lineTo(points[i][0]+offset,points[i][1]);
-    path.closePath();
+  // Right-facing contact, load, support, release, toe-off, lift, pass and reach.
+  const friendSteps=[
+    [19,0,-.16,2], [11,0,0,5], [2,0,0,4], [-8,0,.12,3],
+    [-17,1,.36,6], [-14,9,.47,11], [-2,14,.19,13], [12,8,-.24,8]
+  ];
+
+  function companionFoot(rig,cycle,index,strength) {
+    const time=((cycle+index*.5)%1+1)%1*friendSteps.length;
+    const i=Math.floor(time), p=easeMotion(time-i);
+    const [x,lift,roll,bend]=friendSteps[i].map((a,j)=>a+(friendSteps[(i+1)%friendSteps.length][j]-a)*p);
+    return {x:(index?-4:3)+x*strength*rig.reach, lift:lift*strength*rig.lift,
+      roll:roll*strength, knee:bend*strength};
   }
 
-  for (const walk of Object.values(companionWalks)) {
-    walk.legs=new Path2D();
-    traceCompanionPart(walk.legs,[...walk.legSeam,[walk.legRight,424],[100,424]]);
-    walk.body=new Path2D();
-    traceCompanionPart(walk.body,[[0,0],[288,0],...walk.hem.slice().reverse()]);
-    walk.sleeves=walk.sleeves.map(([x,y,points],index)=>{
-      const mask=new Path2D();
-      traceCompanionPart(walk.body,points);
-      traceCompanionPart(mask,points);
-      // Leave fabric under the torso at the shoulder and inner sleeve seam.
-      traceCompanionPart(mask,points,index===0?10:-10);
-      return {x,y,mask};
-    });
+  function watercolor(c,top,base,shade,x,y,endX,endY) {
+    const paint=c.createLinearGradient(x,y,endX,endY);
+    paint.addColorStop(0,top);
+    paint.addColorStop(.58,base);
+    paint.addColorStop(1,shade);
+    return paint;
   }
 
-  function companionFoot(walk,cycle,index,turn,motion) {
-    const phase=(cycle+index*.5)%1;
-    const swing=Math.max(0,(phase-.52)/.48);
-    const lift=Math.sin(swing*Math.PI);
-    const sweep=swing?easeMotion(swing)-.5:.5-phase/.52;
-    return {
-      x:walk.shoes[index]+sweep*walk.reach*turn*motion,
-      lift:lift**1.25*walk.lift*motion,
-      width:1+(.038*Math.sin(phase*TAU)-.038*lift)*motion,
-      roll:Math.sin(swing*TAU)*turn*motion*.17
+  function sideFriend(c,id,rig,cycle,strength,blink,meal,style,walkLean,umbrella) {
+    const {outline,iris,eyeDeep,eyeLight,bow}=GardenData.visitors[id];
+    const nijika=id==='nijika', ryo=id==='ryo', kita=id==='kita';
+    const skin='#ffe5d0', skinShade='#d7a28e';
+    const hair=watercolor(c,rig.light,rig.hair,rig.dark,-31,-146,32,-76);
+    const rear=watercolor(c,rig.hair,rig.hair,rig.dark,-52,-113,5,-61);
+    const cloth=watercolor(c,ryo?'#b8c2d8':'#fff8ee',rig.coat,rig.shade,-24,-75,25,-30);
+    const skirt=watercolor(c,nijika?'#ffe6a3':'#686875',nijika?'#efc577':'#515360',nijika?'#c59356':'#41424f',-15,-48,25,-20);
+    const sway=Math.sin(cycle*TAU)*strength;
+    const hairDrag=Math.sin((cycle-.19)*TAU)*strength;
+    const headLag=Math.sin((cycle-.12)*TAU)*strength;
+    const far=companionFoot(rig,cycle,0,strength), near=companionFoot(rig,cycle,1,strength);
+    const landing=Math.cos(cycle*TAU*2);
+    const rise=((1-landing)*.5*rig.bounce-Math.max(0,landing)*.55)*strength;
+    const hipX=2+sway*2, hipY=-33-rise;
+    const torso=()=>{
+      c.translate(hipX-2,-rise);
+      c.rotate((rig.lean+sway*.015)*strength+walkLean*.31+(style?.lean || 0));
+      c.scale(1+landing*.019*strength,1-landing*.023*strength);
     };
+    c.lineCap='round'; c.lineJoin='round';
+
+    function leg(foot,distant) {
+      const ankleY=-6-foot.lift;
+      const kneeX=(hipX+foot.x)/2+foot.knee+2, kneeY=(hipY+ankleY)/2+2;
+      const width=ryo?13:9, startX=hipX+(distant?6:-5);
+      const startY=hipY+(ryo?3:distant?0:7);
+      const ink=distant?mix(outline,rig.dark,.23):outline;
+      const color=ryo?(distant?'#53525b':'#686773'):(distant?'#d3ad98':skin);
+      curve(c,startX,startY,[[kneeX-4,kneeY-5,kneeX,kneeY,foot.x,ankleY]],null,ink,width+2.4);
+      curve(c,startX,startY,[[kneeX-4,kneeY-5,kneeX,kneeY,foot.x,ankleY]],null,color,width);
+      if (!ryo) {
+        const sockX=foot.x+(kneeX-foot.x)*.31;
+        path(c,[[sockX,ankleY-7],[foot.x,ankleY]],null,ink,width+2,false);
+        path(c,[[sockX,ankleY-7],[foot.x,ankleY]],null,distant?'#dbc9ba':'#fff3e5',width,false);
+      }
+      c.save(); c.translate(foot.x,ankleY+1); c.rotate(foot.roll);
+      const leather=distant?mix(rig.shoes,'#4f3e41',.35):rig.shoes;
+      curve(c,-7,-3,[[-3,-5,2,-4,5,-2],[13,-3,17,3,12,5],[5,6,-6,6,-8,3],[-9,1,-9,-2,-7,-3]],
+        leather,ink,1.5);
+      curve(c,-6,3,[[0,4,8,4,13,3]],null,distant?'#5a4544':'#594746',1);
+      curve(c,3,-1,[[7,-2,9,-1,11,0]],null,'#eeb9908c',1.1);
+      c.restore();
+    }
+
+    function arm(foot,distant) {
+      const shoulderX=distant?14:-13, shoulderY=-68;
+      const armSwing=-(foot.x-(distant?3:-4))*.70*rig.arms;
+      const handX=shoulderX+4+armSwing, handY=-35-Math.abs(armSwing)*.25;
+      const elbowX=shoulderX+armSwing*.47, elbowY=-48;
+      const sleeve=distant?mix(rig.coat,rig.shade,.62):cloth;
+      const ink=distant?mix(outline,rig.dark,.29):outline;
+      const width=ryo?15:12;
+      if (meal) return;
+      if (umbrella>.06 && !distant) {
+        const lift=easeMotion(umbrella*3);
+        const x=handX+(38-handX)*lift, y=handY+(-74-handY)*lift;
+        curve(c,shoulderX,shoulderY,[[shoulderX-2,-56,x-10,y+23,x,y]],null,ink,width+2.6);
+        curve(c,shoulderX,shoulderY,[[shoulderX-2,-56,x-10,y+23,x,y]],null,sleeve,width);
+        oval(c,x+.9,y-2,4.5,4.8,skin,ink,1.1,-.24);
+        return;
+      }
+      curve(c,shoulderX,shoulderY,[[shoulderX-5,-60,elbowX,elbowY,handX,handY]],null,ink,width+2.6);
+      curve(c,shoulderX,shoulderY,[[shoulderX-5,-60,elbowX,elbowY,handX,handY]],null,sleeve,width);
+      oval(c,handX+.5,handY+3.4,4.5,5.3,distant?skinShade:skin,ink,1.15,-.24);
+      path(c,[[handX-4,handY-1],[handX+4,handY-2]],null,distant?rig.shade:'#fff4e5',1.3,false);
+      if (kita && !distant && !meal) {
+        c.save(); c.translate(handX+2,handY+5); c.rotate(-.22-armSwing*.026);
+        rect(c,-4,-5,8,15,2,'#df9482',ink,1.25);
+        oval(c,-1,-2,1.35,1.3,'#784f55');
+        path(c,[[-2,7],[2,7]],null,'#ffd4ae',.8,false);
+        c.restore();
+      }
+    }
+
+    c.save();
+    torso();
+    arm(far,true);
+    c.restore();
+    leg(far,true);
+
+    c.save();
+    torso();
+    if (nijika) {
+      c.save(); c.translate(-24,-116); c.rotate(hairDrag*.14);
+      curve(c,3,-8,[[-14,-20,-30,-9,-29,9],[-32,33,-29,52,-44,59],[-27,71,-11,59,-10,39],[-8,22,2,3,3,-8]],rear,outline,1.8);
+      curve(c,-8,-10,[[-24,0,-20,25,-26,41],[-28,51,-31,56,-36,59]],null,'#ffe5a5a0',2);
+      oval(c,0,-3,6,8,'#e4ad65',outline,1.3,-.5);
+      c.restore();
+    } else if (kita) {
+      c.save(); c.translate(-8,-112); c.rotate(hairDrag*.12);
+      curve(c,10,-15,[[-17,-32,-44,-5,-43,19],[-46,35,-33,41,-45,53],[-34,63,-28,49,-23,52],[-25,59,-13,67,-4,55],[4,47,-10,42,-2,30],[9,17,27,3,10,-15]],rear,outline,1.8);
+      curve(c,-29,1,[[-39,21,-26,33,-34,46],[-35,49,-36,52,-40,54]],null,'#f9a79383',2);
+      curve(c,-21,16,[[-31,39,-12,44,-18,54]],null,'#a55259a7',1.25);
+      c.restore();
+    }
+
+    // Side torso: the front edge and the back hem have different silhouettes.
+    curve(c,0,-76,[[10,-77,16,-68,17,-60],[21,-50,14,-43,18,-39],[8,-29,-10,-30,-21,-36],
+      [-23,-49,-17,-67,-10,-75],[-7,-77,-3,-77,0,-76]],cloth,outline,1.8);
+    if (ryo) {
+      curve(c,-8,-72,[[-15,-83,-28,-77,-28,-66],[-27,-59,-14,-60,-7,-64],[2,-68,6,-72,9,-74]],cloth,outline,1.65);
+      curve(c,-26,-66,[[-20,-69,-14,-68,-7,-65]],null,'#626b85',1.1);
+      path(c,[[12,-65],[10,-57],[11,-51]],null,'#f6ebd7',1.35,false);
+      path(c,[[8,-45],[16,-46],[17,-39],[-2,-37],[1,-42]],'#8e97aa',outline,.85);
+      curve(c,-21,-38,[[-10,-33,8,-35,17,-39]],null,'#596178',1.1);
+    } else {
+      c.save(); c.translate(-1,-44); c.rotate(-sway*.055);
+      curve(c,-15,-5,[[0,-3,10,-7,16,-6],[18,4,24,12,25,19],[12,24,-4,24,-26,18],[-23,11,-20,2,-15,-5]],
+        skirt,outline,1.7);
+      for (let i=0;i<3;i++) {
+        const x=-10+i*9;
+        curve(c,x,0,[[x-2,5,x-2,13,x*1.4-3,19]],null,nijika?'#ae794eaa':'#353744b5',1.15);
+      }
+      curve(c,-23,16,[[-11,21,7,22,22,18]],null,nijika?'#ffe3a38c':'#b6a8ab65',1);
+      c.restore();
+      if (nijika) {
+        curve(c,-11,-72,[[-5,-72,-4,-68,-3,-58],[0,-58,6,-58,10,-61],[11,-67,9,-72,10,-73],
+          [15,-70,16,-64,17,-61],[16,-56,15,-49,16,-47],[8,-44,1,-43,-10,-46],[-8,-55,-9,-62,-13,-70]],
+          skirt,outline,1.2);
+        oval(c,-4,-55,2,2,'#ffedb3',outline,.8);
+        oval(c,13,-58,1.5,1.65,'#ffedb3',outline,.8);
+      } else {
+        path(c,[[12,-66],[12,-48],[7,-41]],null,'#ae9081',1.05,false);
+        for (let i=0;i<3;i++) oval(c,10-i*.8,-58+i*5,1.1,1.25,'#9f7972');
+      }
+      curve(c,9,-72,[[0,-77,0,-65,9,-67],[13,-63,16,-64,17,-71],[14,-74,12,-71,9,-72]],bow,outline,1.2);
+      path(c,[[9,-70],[4,-62],[8,-62],[11,-67],[14,-63],[16,-66],[12,-71]],bow,outline,1.0);
+    }
+    c.restore();
+
+    leg(near,false);
+    c.save();
+    torso();
+    // Draw the hem across the upper near leg so the planted foot stays independent.
+    if (!ryo) {
+      c.save(); c.translate(-1,-44); c.rotate(-sway*.055);
+      curve(c,-21,8,[[-13,9,-8,9,0,9],[9,11,16,10,20,8],[23,12,24,16,25,19],
+        [12,24,-4,24,-26,18],[-24,14,-22,11,-21,8]],skirt);
+      curve(c,-26,18,[[-9,24,12,24,25,19]],null,outline,1.65);
+      for (let i=0;i<3;i++) {
+        const x=-10+i*9;
+        path(c,[[x-2,9],[x*1.4-3,19]],null,nijika?'#ae794eaa':'#353744b5',1.15,false);
+      }
+      c.restore();
+    }
+    c.save(); c.translate(1,-75); c.rotate(-headLag*.055+(style?.head || 0)); c.translate(-1,75);
+    curve(c,23,-134,[[-6,-151,-41,-133,-44,-112],[-51,-90,-33,-73,-14,-70],[7,-67,24,-70,32,-80],
+      [38,-85,36,-91,38,-94],[50,-94,39,-103,36,-106],[35,-116,32,-126,23,-134]],
+      watercolor(c,'#fff5df',skin,'#efbca6',-26,-136,34,-76),outline,1.7);
+    oval(c,-16,-93,8,10,'#f3c1aa',outline,1.35,-.28);
+    curve(c,-20,-94,[[-21,-101,-13,-100,-12,-93]],null,skinShade,1.05);
+    oval(c,27,-91,7,3.7,style?.blush?'#eb828ea7':'#ed939478',null,1,-.08);
+    for (let i=0;i<3;i++) path(c,[[23+i*3,-92],[22+i*3,-90]],null,'#ca7d747f',.75,false);
+    const lid=Math.max(blink,style?.blink || 0);
+    if (lid>.8) {
+      curve(c,13,-104,[[19,-101,25,-101,29,-105]],null,eyeDeep,1.7);
+    } else {
+      const eyeHeight=(ryo?8.4:10.8)*(1-lid*.78);
+      oval(c,22,-102,8.2,eyeHeight,'#fff5e7');
+      const eye=watercolor(c,eyeDeep,iris,eyeLight,21,-113,22,-94);
+      oval(c,25,-102,5.25,eyeHeight*.91,eye,eyeDeep,.8);
+      oval(c,26.5,-102-eyeHeight*.42,2,1.4,'#fff8e8');
+      oval(c,23.4,-102+eyeHeight*.46,1,1.2,'#fff5ddbd');
+      const lash=-102-eyeHeight*.75;
+      curve(c,13,lash+1,[[16,lash-4,25,lash-4,30,lash+1]],null,eyeDeep,ryo?2.1:2.45);
+    }
+    curve(c,13,-118,[[17,-121,22,-121,25,-119]],null,rig.dark,1.16);
+    if (style?.mouth) {
+      oval(c,33,-82,style.mouth,style.mouth*.63,'#b96769',outline,.7);
+    } else {
+      curve(c,29,-83,[[31,-81,34,-81,35,-84]],null,'#9c5b60',1.24);
+    }
+
+    const bangs=ryo ? [[39,-120,35,-112,31,-110],[29,-122,24,-125,21,-127],
+      [23,-119,17,-112,9,-110],[10,-120,8,-127,6,-132],[5,-119,-2,-110,-7,-101]] : kita ?
+      [[42,-117,38,-113,34,-114],[30,-124,25,-129,21,-130],[24,-117,19,-106,13,-105],
+        [9,-109,6,-117,3,-123],[3,-117,-1,-105,-10,-100]] :
+      [[39,-114,38,-117,34,-120],[36,-114,32,-111,30,-110],[29,-121,23,-128,20,-130],
+        [24,-122,20,-113,16,-109],[12,-106,9,-111,7,-114],[8,-121,6,-127,1,-133],
+        [2,-120,-3,-109,-10,-100]];
+    const nape=ryo ? [[-27,-85,-32,-76,-37,-75],[-36,-83,-43,-83,-41,-91]] :
+      [[-28,-84,-34,-89,-35,-94],[-36,-88,-36,-81,-39,-79],[-39,-84,-42,-87,-41,-91]];
+    curve(c,-41,-91,[[-51,-101,-50,-123,-34,-137],[-19,-152,8,-154,26,-144],
+      [41,-137,48,-121,42,-109],...bangs,[-15,-103,-19,-104,-21,-101],
+      [-23,-94,-23,-83,-29,-77],...nape],hair,outline,1.8);
+    if (kita) {
+      curve(c,-39,-84,[[-42,-99,-38,-117,-27,-125]],null,rig.dark+'61',1.2);
+      curve(c,-21,-82,[[-22,-71,-28,-65,-34,-65]],null,rig.light+'8c',1.95);
+    }
+    if (nijika) {
+      const tuft=watercolor(c,rig.light,rig.hair,rig.dark,-18,-167,4,-143);
+      curve(c,-12,-146,[[-20,-153,-13,-164,2,-168],[-4,-161,-4,-155,-3,-147]],tuft,outline,1.5);
+      curve(c,-11,-148,[[-13,-155,-6,-161,-2,-164]],null,'#fff4c1',1.45);
+    } else if (ryo) {
+      for (let i=0;i<2;i++) {
+        path(c,[[-31,-105+i*6],[-21,-102+i*6]],null,'#3c3b4a',3.05,false);
+        path(c,[[-30,-106+i*6],[-22,-104+i*6]],null,'#776d81',.65,false);
+      }
+    } else {
+      c.save(); c.translate(-34,-126); c.rotate(hairDrag*.19);
+      curve(c,1,-5,[[-8,-16,-21,-8,-19,3],[-18,12,-11,14,-22,24],[-12,25,-6,18,-5,13],
+        [-3,4,3,1,1,-5]],rear,outline,1.5);
+      oval(c,0,-3,3.2,5,'#e7b087',outline,1.05,-.4);
+      c.restore();
+    }
+    for (const [x,y,rx,ry] of [[-30,-130,3.5,7],[-19,-136,2.6,5.7],[-9,-139,2,3.9],[15,-140,2.4,4.8]]) {
+      oval(c,x,y,rx,ry,rig.light+'b5',null,1,.46);
+    }
+    curve(c,-35,-121,[[-39,-108,-34,-103,-34,-98]],null,rig.dark+'85',1.1);
+    curve(c,-6,-139,[[-4,-126,-8,-119,-10,-115]],null,rig.dark+'85',.9);
+    curve(c,26,-139,[[33,-135,38,-128,39,-122]],null,rig.light+'a0',1.3);
+    c.restore();
+    arm(near,false);
+    c.restore();
   }
 
-  function companionImage(c,id,wave,lift,walk,blink,gaze,nod) {
+  const umbrellaSleeves={
+    nijika:[[180,267],[177,291],[178,317],[188,351]],
+    ryo:[[191,263],[187,282],[187,315],[185,351]],
+    kita:[[194,271],[188,294],[190,319],[194,352]]
+  };
+
+  function companionWalkImage(c,id,frame) {
+    if (!companionWalkAtlas.complete || !companionWalkAtlas.naturalWidth) return false;
+    const { rows, width, height, baseline, frames }=GardenData.companionWalkSprite;
+    const row=rows.indexOf(id);
+    if (row<0) return false;
+    const col=((frame%frames)+frames)%frames;
+    c.save();
+    c.scale(companionScale,companionScale);
+    c.translate(-width/2,-baseline);
+    c.drawImage(companionWalkAtlas,col*width,row*height,width,height,0,0,width,height);
+    c.restore();
+    return true;
+  }
+
+  function companionImage(c,id,wave,lift,blink,gaze,nod,umbrella) {
     const { columns, width, height, baseline }=GardenData.companionSprite;
     const start=columns.indexOf(id)*width;
     const draw=(x,y,w,h,top=y,bottom=y+h)=>{
       if (w>0 && h>0) c.drawImage(companionAtlas,start+x,y,w,h,x,top,w,bottom-top);
     };
-    const upper=(bottom,tilt=0)=>{
-      if (!blink && !gaze && !nod && !tilt) {
+    const upper=bottom=>{
+      if (!blink && !gaze && !nod) {
         draw(0,0,width,bottom);
         return;
       }
       const neck=Math.min(246,bottom);
       c.save();
       c.translate(width/2,neck);
-      c.transform(1,0,-gaze*.079+tilt,1-nod*.043,0,0);
+      c.transform(1,0,-gaze*.079,1-nod*.043,0,0);
       c.translate(-width/2,-neck);
       if (blink) {
         const lid=17*blink;
@@ -1370,53 +1597,11 @@ const GardenArt = (() => {
     c.save();
     c.scale(companionScale,companionScale);
     c.translate(-width/2,-baseline);
-    if (walk) {
-      const { rig, cycle, motion, turn, feet }=walk;
-      const weight=Math.sin(cycle*TAU)*motion;
-      const landing=Math.cos(cycle*TAU*2);
-      const bob=(.5-.5*landing)*rig.bounce*motion;
-      const lean=turn*motion*rig.lean+weight*.018;
-      const shift=weight*3+turn*motion*2;
-      const delay=Math.sin((cycle-.14)*TAU)*motion;
-      const step=(index)=>{
-        const foot=feet[index], shoe=rig.shoes[index];
-        const x=index===0?100:rig.split, right=index===0?rig.split:rig.legRight;
-        const y=rig.legTop, ankle=398;
-        c.save();
-        c.translate(shoe+shift,y-bob);
-        c.transform(1,0,(foot.x-shoe-shift)/(ankle-y),(ankle-y+bob-foot.lift)/(ankle-y),0,0);
-        c.translate(-shoe,-y);
-        c.clip(rig.legs);
-        draw(x,y,right-x,ankle-y+2);
-        c.restore();
-        c.save();
-        c.translate(foot.x,ankle-foot.lift);
-        c.rotate(foot.roll);
-        c.scale(foot.width,1);
-        c.translate(-shoe,-ankle);
-        draw(x,ankle-2,right-x,height-ankle+2);
-        c.restore();
-      };
-      const raised=feet[0].lift>feet[1].lift?0:1;
-      step(raised); step(1-raised);
-      c.translate(width/2+shift,rig.hip-bob);
-      c.rotate(lean);
-      c.scale(1-Math.abs(turn)*motion*.16,1+landing*motion*.009);
-      c.translate(-width/2,-rig.hip);
-      for (let i=0;i<rig.sleeves.length;i++) {
-        const arm=rig.sleeves[i], side=i===0?-1:1;
-        const swing=Math.sin((cycle+.19)*TAU)*side*motion;
-        c.save();
-        c.translate(arm.x,arm.y);
-        c.rotate(-swing*turn*rig.arms/94);
-        c.scale(1+swing*.035,1+swing*.055);
-        c.translate(-arm.x,-arm.y);
-        c.clip(arm.mask);
-        draw(0,218,width,141);
-        c.restore();
-      }
-      c.clip(rig.body,'evenodd');
-      upper(height,delay*.036-lean*.42);
+    if (umbrella>.06) {
+      const seam=umbrellaSleeves[id];
+      path(c,[[0,0],[width,0],[width,seam[0][1]],...seam,[width,seam[3][1]],[width,height],[0,height]],null);
+      c.clip();
+      upper(height);
       c.restore();
       return;
     }
@@ -1442,21 +1627,26 @@ const GardenArt = (() => {
   }
 
   function companion(c,x,y,scale,t,id,options) {
-    if (!companionAtlas.naturalWidth) return false;
-    const { walking,playing,reduced,motion,direction,gesture,stride,together,attention }=options;
-    const acting=gesture>=0 && gesture<companionActionTime;
+    const { walking,playing,reduced,motion,direction,gesture,stride,together,attention,dining }=options;
+    const acting=gesture>=0 && gesture<companionActionTime && !dining;
     const age=reduced?1.1:gesture;
     const energy=acting ? easeMotion(age/.32)*easeMotion((companionActionTime-age)/.42) : 0;
-    const turn=reduced?0:attention?.turn.value ?? (walking?direction:0);
-    const strideMotion=reduced || !walking || acting ? 0 : easeMotion(motion/.40);
+    const turn=attention?.turn.value ?? direction;
+    const strength=reduced ? (walking ? .65 : 0) : attention?.stride ?? easeMotion(motion/.52);
+    const turnAge=attention?.turn.age ?? turnTime;
+    const turning=!reduced && turnAge<turnTime;
+    const turnAmount=turning?Math.sin(turnAge/turnTime*Math.PI):0;
+    const front=turning && Math.abs(turn)<.46;
+    const settling=attention && attention.stopAge<walkSettleTime && !reduced;
+    const walk=!dining && !acting && !playing && (walking || settling) && strength>.115 && !front;
+    const profile=dining || walk;
+    if (!profile && !companionAtlas.naturalWidth) return false;
     const rig=companionWalks[id];
-    const cycle=stride ?? t*1.65;
-    const walk=strideMotion?{
-      rig,cycle,motion:strideMotion,turn,
-      feet:[companionFoot(rig,cycle,0,turn,strideMotion),companionFoot(rig,cycle,1,turn,strideMotion)]
-    }:null;
-    const beat=reduced||!playing?0:Math.sin(t*Math.PI/.64);
-    const idle=!walking && !acting && !playing && !reduced;
+    const cycle=reduced ? .18 : attention?.walkGait ?? stride ?? t*1.65;
+    const side=dining ? dining.facing : (reduced?attention?.facing || direction:turn)<0?-1:1;
+    const follow=attention?.music || 0;
+    const beat=reduced?0:playing?Math.sin(t*Math.PI/.64):follow;
+    const idle=!walking && !acting && !playing && !dining && !reduced;
     const breathRate=id==='nijika'?2.6:id==='ryo'?1.65:2.1;
     const pulse=reduced?0:Math.sin(t*breathRate)*.008;
     const idlePhase=(t+(id==='ryo'?1.8:id==='kita'?4:0))%8.8;
@@ -1473,28 +1663,52 @@ const GardenArt = (() => {
       Math.sin(age*(together?10:15))*energy*14+shift*Math.sin(t*3)*2.5) : 0;
     const lift=id==='kita' && !reduced ? energy*35+shift*12 : 0;
     const pop=id==='nijika' && !reduced && acting ? 5*energy*Math.sin(age*6.3)**2 : 0;
-    const gaze=acting||playing?0:turn;
+    const gaze=acting||playing||reduced?0:attention?.turn.value || 0;
+    const umbrella=attention?.umbrella || 0;
+    drawUmbrella(c,x,y,scale,id,attention,profile?side:1,reduced);
     if (landscapeReady()) softShadow(c,x+14*scale,y+6*scale,37*scale,9*scale,.30,.18);
     oval(c,x,y+1,(26-pop*.65)*scale,5.4*scale,walk?'#4f594e38':'#4f594e56');
-    if (walk) {
-      for (const foot of walk.feet) {
-        const contact=1-foot.lift/rig.lift;
+    if (profile) {
+      if (walk && !reduced) for (let i=0;i<2;i++) {
+        const foot=companionFoot(rig,cycle,i,strength);
+        const contact=1-foot.lift/(15*rig.lift);
         c.save();
         c.globalAlpha*=contact*.64;
-        oval(c,x+(foot.x-GardenData.companionSprite.width/2)*companionScale*scale,
-          y+2,
-          (7+contact*2)*scale,2.5*scale,'#4f594e62');
+        oval(c,x+foot.x*side*scale,y+2,(7+contact*2)*scale,2.5*scale,'#4f594e62');
         c.restore();
       }
+      c.save();
+      const pose=dining?.pose;
+      const walkSpriteReady=companionWalkAtlas.complete && companionWalkAtlas.naturalWidth>0;
+      if (walkSpriteReady) {
+        const risePhase=walk && !reduced ? .5-.5*Math.sin(cycle*TAU*2) : 0;
+        const walkRise=walk && !reduced ? risePhase*rig.bounce*strength : 0;
+        const walkSquash=walk && !reduced ? (1-risePhase)*.022*strength : 0;
+        const lean=(walk && !reduced ? (rig.lean*.55+Math.abs(attention?.lean || 0)*.35)*strength : 0)+(pose?.lean || 0);
+        const bend=(pose?.squash || 0)+walkSquash;
+        const frame=walk ? (reduced ? 0 : Math.floor((((cycle%1)+1)%1)*GardenData.companionWalkSprite.frames)) : 1;
+        c.translate(x,y-((pose?.rise || 0)+walkRise)*scale);
+        c.scale(side*scale,scale);
+        c.rotate(lean);
+        c.scale(1+bend*.45-turnAmount*.073,1-bend+turnAmount*.022);
+        if (umbrella>.06 && !dining) umbrellaGrip(c,id,umbrella,true);
+        companionWalkImage(c,id,frame);
+      } else {
+        c.translate(x,y-(pose?.rise || 0)*scale);
+        c.scale(side*scale*(1-turnAmount*.073),scale*(1+turnAmount*.022));
+        sideFriend(c,id,rig,cycle,walk?strength:0,blink,dining,pose,walk?Math.abs(attention?.lean || 0):0,umbrella);
+      }
+      if (dining) eat(c,dining.recipe,pose,1,reduced,rig.coat,id);
+      c.restore();
+      return true;
     }
     c.save(); c.translate(x,y-pop*scale); c.scale(scale,scale);
-    if (!walk) {
-      c.rotate(beat*.026+
+    c.rotate(beat*.026+
       (reduced?0:energy*(id==='nijika'?Math.sin(age*7)*.064:id==='kita'?-.045:.025))+
       shift*(id==='ryo'?.017:id==='kita'?-.026:.020)+gaze*.014+nod*gaze*.011);
-      c.scale(1-pulse*.38,1+pulse);
-    }
-    companionImage(c,id,wave,lift,walk,blink,wave||lift?0:gaze,wave||lift?0:nod);
+    c.scale(1-pulse*.38-turnAmount*.073,1+pulse+turnAmount*.022);
+    companionImage(c,id,wave,lift,blink,wave||lift?0:gaze,wave||lift?0:nod+Math.abs(beat)*.65,umbrella);
+    if (umbrella>.06) umbrellaGrip(c,id,umbrella);
     if (playing || (acting && (id==='ryo' || together && id==='nijika'))) {
       c.save();
       if (!playing) c.globalAlpha*=energy;
@@ -1532,9 +1746,9 @@ const GardenArt = (() => {
     return true;
   }
 
-  function character(c,x,y,scale,t,{id='bocchi',shy=false,walking=false,track='folk',shadow=false,playing=false,reduced=false,motion=1,direction=1,gesture=-1,stride,together=false,attention}={}) {
+  function character(c,x,y,scale,t,{id='bocchi',shy=false,walking=false,track='folk',shadow=false,playing=false,reduced=false,motion=1,direction=1,gesture=-1,stride,together=false,attention,dining}={}) {
     if (GardenData.visitors[id]) {
-      if (!companion(c,x,y,scale,t,id,{walking,playing,reduced,motion,direction,gesture,stride,together,attention})) {
+      if (!companion(c,x,y,scale,t,id,{walking,playing,reduced,motion,direction,gesture,stride,together,attention,dining})) {
         bandFriend(c,x,y,scale,t,id,walking,playing,reduced,motion,direction);
       }
       return;
@@ -1653,62 +1867,286 @@ const GardenArt = (() => {
     }
     return true;
   }
-  function mealProp(c,id,p) {
-    const pen='#856b69', cream='#fdf1df';
-    if (id==='pie') {
-      path(c,[[-14,5],[11,5],[4,-9],[-13,-4]],'#dba86f',pen,1.3);
-      path(c,[[-13,-3],[4,-9],[11,4],[-13,3]],'#e89a95',pen,1.0);
-      path(c,[[-12,-2],[-7,1],[-2,-6],[3,-3],[7,-1]],null,'#f6d5a3',1.4,false);
-      if (p<.42) oval(c,4,-9,3.5,3.2,'#e07d86',pen,.8);
-    } else if (id==='soup') {
-      curve(c,-14,-2,[[-12,13,12,13,15,-2]],'#a8c3a1',pen,1.35);
-      oval(c,0,-2,14.5,3.3,'#7e9f78',pen,1.2);
-      path(c,[[-4,-2],[4,-3],[8,-9]],null,'#f2d7a6',1.6,false);
-    } else if (id==='jam') {
-      rect(c,-10,-6,18,16,4,'#aa7ba8',pen,1.25);
-      rect(c,-10,-9,18,6,2,'#e3bfd2',pen,1.1);
-      rect(c,-7,0,12,5,2,cream);
-      star(c,-1,2.5,2.3,'#bf8aac');
-      if (p<.68) {
-        path(c,[[4,-3],[12,-10]],null,'#bb947d',1.9,false);
-        oval(c,12,-11,3.1,2.3,'#a26a9c',pen,.65,-.4);
-      }
-    } else if (id==='roast') {
-      curve(c,-13,-5,[[-5,1,7,-2,12,-9],[17,3,4,12,-7,9],[-11,7,-13,3,-13,-5]],'#f2b66c',pen,1.45);
-      curve(c,-10,2,[[-3,10,9,7,13,-3]],null,'#cc7953',2.2);
-      path(c,[[-8,2],[-4,-.5],[0,1],[4,-1],[7,-1]],null,'#ffe0a3',1.2,false);
+  function mealMotion(recipe,progress,reduced) {
+    const p=reduced?recipe.meal.still:progress, taste=recipe.meal.taste;
+    const visible=easeMotion(progress/.12)*easeMotion((1-progress)/.14);
+    const up=(from,to,hold,down)=>easeMotion((p-from)/(to-from))*easeMotion((down-p)/(down-hold));
+    let lift, lean=0, squash=0, head=0, rise=0, mouth=0, blush=false, blink=0;
+    if (recipe.id==='pie') {
+      lift=up(.03,.34,.46,.74);
+      const chew=up(taste,.49,.72,.89);
+      lean=.075*lift+Math.sin((p-taste)*48)*.028*chew;
+      squash=.044*lift+.018*chew;
+      mouth=p<taste+.08 && p>taste-.045 ? 3.7 : 1.6*chew;
+      blush=chew>.2;
+      head=lift*.058;
+      rise=Math.sin(Math.PI*easeMotion((p-.79)/.20))*13;
+    } else if (recipe.id==='soup') {
+      lift=.47*up(.03,.22,.56,.85);
+      const blow=up(.20,.29,.37,.43), shiver=up(.59,.63,.70,.77);
+      lean=.062*blow+Math.sin(p*108)*.036*shiver;
+      head=.075*blow+Math.sin(p*87)*.06*shiver;
+      mouth=2.5*blow+2.2*up(.48,.52,.56,.60);
+      blink=.99*shiver;
+      squash=.023*blow;
+    } else if (recipe.id==='jam') {
+      lift=.28*up(.07,.27,.63,.89);
+      const delight=up(taste,.62,.71,.92);
+      lean=-.065*delight;
+      head=-.12*delight;
+      rise=4*delight;
+      mouth=2.8*up(.42,.48,.51,.59);
+      blush=delight>.24;
+    } else if (recipe.id==='roast') {
+      lift=up(.02,.30,.39,.62);
+      const energy=up(.38,.46,.78,.94);
+      const beat=Math.sin((p-.40)*45);
+      lean=.095*lift+beat*.099*energy;
+      head=(.075+beat*.15)*energy;
+      rise=(1-beat)*2.5*energy;
+      squash=(1+beat)*.021*energy;
+      mouth=3.6*up(.26,.33,.38,.43)+2*energy;
+      blush=energy>.25;
     } else {
-      oval(c,10,1,5,4,null,pen,1.25);
-      curve(c,-10,-4,[[-10,10,8,10,9,-4]],'#c1d2cb',pen,1.2);
-      oval(c,-.5,-4,9.5,2.65,'#b389ad',pen,1.05);
-      path(c,[[-5,3],[5,3]],null,cream,1.3,false);
+      lift=up(.04,.34,.53,.73);
+      const release=up(.57,.74,.89,.98);
+      blink=.95*up(.29,.41,.82,.94);
+      lean=.031*lift-.021*release;
+      head=.042*lift-.068*release;
+      squash=.028*release;
+      mouth=1.9*release;
+    }
+    return {p,taste,visible,lift,lean:reduced?0:lean,squash:reduced?0:squash,
+      rise:reduced?0:rise,head:reduced?0:head,mouth,blush,blink};
+  }
+
+  function mealProp(c,id,pose) {
+    const {p,taste}=pose, ink='#785d5c', cream='#fff2de';
+    if (id==='pie') {
+      oval(c,0,5,17,4.5,'#eedacf',ink,1.2);
+      oval(c,0,4,13,2.7,'#fff5e9','#c6a9a0',.8);
+      const bitten=p>=taste;
+      const crust=bitten?[[-14,4],[8,4],[7,0],[4,-1],[3,-4],[4,-8],[-12,-4]]:
+        [[-14,4],[12,4],[4,-9],[-12,-4]];
+      path(c,crust,'#dda363',ink,1.1);
+      path(c,bitten?[[-12,-4],[4,-8],[3,-4],[4,-1],[7,0],[8,1],[-12,1]]:
+        [[-12,-4],[4,-9],[11,1],[-12,1]],'#e78d8a',ink,.85);
+      path(c,[[-12,-2],[-8,1],[-5,-5],[-1,-1],[1,-5]],null,'#ffe0a3',1.35,false);
+      oval(c,-4,-7,3,2.5,'#df777d',ink,.65);
+      if (!bitten) oval(c,4,-9,3.5,3.2,'#e07d86',ink,.75);
+    } else if (id==='soup') {
+      curve(c,-14,-2,[[-12,13,12,13,15,-2]],'#a8c3a1',ink,1.25);
+      oval(c,0,-2,14.5,3.7,'#7e9f67',ink,1.1);
+      curve(c,-9,-2,[[-4,-4,3,-4,8,-2]],null,'#d4df9e',.95);
+      oval(c,-4,-2,1.5,.9,'#e8dec0'); oval(c,5,-3,1,.8,'#cce1a5');
+      curve(c,-9,3,[[-3,7,8,7,11,3]],null,'#e2eac9',.95);
+    } else if (id==='jam') {
+      oval(c,0,-7,10,3.4,'#e9c2d8',ink,1.1);
+      rect(c,-10,-7,20,19,4,'#d4a3bb',ink,1.15);
+      rect(c,-8,-2,16,11,3,'#a46799');
+      oval(c,0,-7,7.7,2.3,'#a46799','#82516f',.7);
+      path(c,[[-7,-4],[-7,2]],null,'#fff7e8',1.4,false);
+      rect(c,-6,2,12,5,2,cream);
+      star(c,0,4.3,2.4,'#a16da2');
+    } else if (id==='roast') {
+      const half=p>=taste;
+      if (half) c.scale(.74,.78);
+      curve(c,-14,-5,[[-6,1,7,-2,12,-10],[17,-4,15,1,10,5],[7,11,-6,12,-11,7],[-13,5,-14,1,-14,-5]],
+        '#f6b866',ink,1.25);
+      curve(c,-11,3,[[-4,11,8,8,13,-1]],null,'#b66e55',2.1);
+      path(c,[[-8,2],[-4,-.5],[0,1],[4,-1],[7,-1]],null,'#ffdfa0',1.35,false);
+      oval(c,5,-4,1.3,1.1,'#a55b4e'); oval(c,-5,-1,1.25,.9,'#d1884e');
+    } else {
+      oval(c,11,1.5,6,5,null,ink,1.4);
+      oval(c,11,1.5,4,3.2,null,'#dddfd7',1.1);
+      curve(c,-11,-4,[[-10,12,8,12,10,-4]],'#d5e3db',ink,1.25);
+      oval(c,-.5,-4,10.6,3.3,'#ae8aa2',ink,1.05);
+      path(c,[[-6,3],[5,3]],null,cream,1.3,false);
+      curve(c,-4,6,[[-2,4,0,4,2,6]],null,'#a197bb',.85);
     }
   }
 
-  function eat(c,recipe,p,facing,reduced) {
-    const { meal, id }=recipe, liquid=meal.verb==='喝';
-    const lift=easeMotion((p-.10)/.24)*easeMotion((.91-p)/.22);
-    const visible=easeMotion(p/.13)*easeMotion((1-p)/.17);
-    const x=(24-lift*(id==='jam'?13:18))*facing, y=-51-lift*39;
+  function mealParticles(c,id,pose,x,y,reduced) {
+    const {p,taste,visible}=pose;
+    const burst=id==='tea'?.58:id==='soup'?.56:taste;
+    const fade=easeMotion((p-burst)/.07)*easeMotion((1-p)/.17);
+    if (id==='soup' || id==='tea') {
+      const blow=(id==='soup'?easeMotion((p-.24)/.1)*easeMotion((.53-p)/.1):.2);
+      for (let i=0;i<3;i++) {
+        const drift=reduced?.42+i*.13:(p*3.1+i*.32)%1;
+        const sx=x-6+i*6+(8+blow*20)*drift, sy=y-9-19*drift;
+        c.save();
+        c.globalAlpha*=visible*Math.sin(Math.PI*drift)*.76;
+        curve(c,sx,sy,[[sx-5+8*blow,sy-4,sx+6+6*blow,sy-5,sx+3+10*blow,sy-11]],null,'#fff8e8',1.75);
+        c.restore();
+      }
+    }
     c.save(); c.globalAlpha*=visible;
-    c.translate(x,y); c.rotate(reduced?0:facing*lift*(liquid?.17:.29));
-    c.scale(1-lift*.06,1-lift*.06);
-    mealProp(c,id,p);
-    oval(c,facing*9,6,4.6,3.9,'#fae2d1','#af8a82',1.05);
-    if (liquid) oval(c,-8,5,4,3.5,'#fae2d1','#af8a82',1.05);
-    c.restore();
-    for (let i=0;i<5;i++) {
-      const age=(p-(liquid?.18:.43)-i*.051)/(liquid?.48:.31);
-      if (age<=0 || age>=1) continue;
-      const drift=(i-2)*3;
-      const a=x+drift*(1+age*2), b=y-8-age*(21+i);
-      c.save(); c.globalAlpha*=Math.sin(age*Math.PI)*.78;
-      if (id==='tea') oval(c,a,b,3.2+age*4,1.6+age*2,null,meal.color,1.1);
-      else if (id==='soup') curve(c,a,b,[[a-4,b-5,a+3,b-6,a,b-12]],null,'#fff8df',1.6);
-      else if (id==='pie') oval(c,a,b+age*age*31,2.0,1.5,i%2?meal.color:'#e5b977');
-      else star(c,a,b,id==='jam'?3.6:2.5,meal.color);
+    if (id==='pie') {
+      for (let i=0;i<8;i++) {
+        const age=reduced?.47:(p-taste-i*.013)/.34;
+        if (age<=0 || age>=1) continue;
+        const sx=22+(i-3.5)*(1+age*5), sy=-83-12*age+41*age*age;
+        c.save(); c.globalAlpha*=1-age*.72;
+        oval(c,sx,sy,1.5+i%3*.38,1.35,i%3===0?'#dd8290':'#edb471',null,1,age*i);
+        c.restore();
+      }
+      glow(c,27,-91,38,'#ffd8af',fade*.32);
+      for (let i=0;i<3;i++) {
+        const age=reduced?.5:(p-.51-i*.06)/.43;
+        if (age<=0 || age>=1) continue;
+        const sx=33+i*14+age*12, sy=-93-i*7-age*31;
+        c.save(); c.globalAlpha*=Math.sin(age*Math.PI)*.79;
+        curve(c,sx,sy+5,[[sx-3,sy+2,sx-9,sy-2,sx-4,sy-5],[sx-2,sy-6,sx,sy-5,sx,sy-2],
+          [sx+3,sy-9,sx+10,sy-5,sx+6,sy],[sx+5,sy+2,sx+2,sy+4,sx,sy+5]],'#ed9ba6');
+        c.restore();
+      }
+    } else if (id==='soup' && fade) {
+      const spread=easeMotion((p-burst)/.37);
+      oval(c,x,-39,8+spread*31,3+spread*8,null,'#b5dec7',1.25);
+      for (let i=0;i<8;i++) {
+        const a=i*TAU/8, r=11+spread*38, sx=x+Math.cos(a)*r, sy=-47+Math.sin(a)*r*.37-spread*7;
+        c.save(); c.globalAlpha*=fade;
+        if (i%2) {
+          oval(c,sx,sy,2,3.5,'#a2d8c9',null,1,-.28);
+          oval(c,sx-.4,sy-1,.55,1.1,'#f6ffff');
+        } else {
+          oval(c,sx,sy,2.8,5,'#b3cd85','#718e69',.65,a);
+        }
+        c.restore();
+      }
+    } else if (id==='jam' && fade) {
+      const pulse=easeMotion((p-taste)/.37);
+      glow(c,22,-86,60,'#e0bbef',fade*.49);
+      c.save(); c.globalAlpha*=fade;
+      c.translate(19,-83); c.rotate(reduced?-.2:pulse*1.24-.6);
+      oval(c,0,0,23+pulse*42,11+pulse*14,null,'#ebc7e6',1.3);
+      for (let i=0;i<12;i++) {
+        const a=i*TAU/12, r=22+pulse*(25+i%3*9);
+        const sx=Math.cos(a)*r, sy=Math.sin(a)*r*.58;
+        if (i%3===0) star(c,sx,sy,5+i%4,i%2?'#fff1b4':'#dca9e2');
+        else oval(c,sx,sy,1.7,1.35,i%2?'#f7ce9b':'#f8d9fc');
+      }
+      c.restore();
+    } else if (id==='roast' && fade) {
+      for (let beat=0;beat<3;beat++) {
+        const age=reduced?.5+beat*.1:(p-taste-beat*.138)/.33;
+        if (age<=0 || age>=1) continue;
+        const r=11+age*44, y=-68-beat*5;
+        c.save(); c.globalAlpha*=(1-age)*.8;
+        oval(c,18,y,r,r*.47,null,'#ffd58c',1.65);
+        for (let i=0;i<5;i++) {
+          const a=i*TAU/5+beat*.6, sx=18+Math.cos(a)*r, sy=y+Math.sin(a)*r*.68;
+          path(c,[[sx,sy],[sx+Math.cos(a)*7,sy+Math.sin(a)*7]],null,i%2?'#ffefae':'#eda256',2.2,false);
+        }
+        c.font='bold 17px Georgia, serif'; c.fillStyle='#f0b96f';
+        c.fillText(beat%2?'♫':'♪',18+(beat-1)*r,y-r*.8-7*age);
+        c.restore();
+      }
+    } else if (id==='tea') {
+      const breath=reduced?.52:easeMotion((p-.58)/.39);
+      const after=reduced?.75:fade;
+      c.save(); c.globalAlpha*=after*.75;
+      oval(c,23+breath*32,-76-breath*9,5+breath*19,4+breath*8,null,'#cdebe4',1.85,-.22);
+      oval(c,22+breath*29,-71-breath*9,3+breath*14,3+breath*6,null,'#ecf4e4',1.05,-.22);
+      for (let i=0;i<7;i++) {
+        const age=reduced?.42:(p-.58-i*.018)/.4;
+        if (age<=0 || age>=1) continue;
+        const sx=(i-2)*17+Math.sin(i+age*3)*5, sy=-109-i%3*9+age*38;
+        if (i%3===0) star(c,sx,sy,3.25,'#f9e9d2');
+        else oval(c,sx,sy,2.5,4.8,i%2?'#e0c4e3':'#fff1df',null,1,i*.8+age*.7);
+      }
+      oval(c,4,-18,14+breath*36,4+breath*8,null,'#dbd8ee',1.15);
       c.restore();
     }
+    c.restore();
+  }
+
+  function eat(c,recipe,pose,facing,reduced,sleeve,id,overYardTea=false) {
+    const {p,lift,taste,visible}=pose, food=recipe.id;
+    const spoon=food==='jam' || food==='soup';
+    const scoop=easeMotion((p-(food==='jam'?.25:.37))/.12)*easeMotion(((food==='jam'?.69:.72)-p)/.15);
+    const x=(id?25:16)+(food==='tea'?(id?4:0):2)*lift, y=-45-lift*(id?31:16);
+    const ink='#866a69', skin='#ffe2cd';
+    c.save(); c.scale(facing,1);
+    mealParticles(c,food,pose,x,y,reduced);
+    c.globalAlpha*=visible;
+    const raisePhone=id==='kita' && food==='jam' ? easeMotion(p/.13)*easeMotion((taste-p)/.1) : 0;
+    const angle=.51+scoop*.48;
+    const spoonX=x+6+((id?31:10)-x-6)*scoop, spoonY=y-3+((id?-82:-67)-y+3)*scoop;
+    const rightX=spoon?spoonX+Math.cos(angle)*12:x+11;
+    const rightY=spoon?spoonY+Math.sin(angle)*12:y+5;
+    const handX=rightX+raisePhone*12, handY=rightY-raisePhone*21;
+    const leftX=x-11, leftY=y+6;
+    const drawSleeve=(startX,startY,handX,handY,elbow)=>{
+      let sections,width;
+      if (elbow) {
+        const [ex,ey]=elbow, side=Math.sign(startX);
+        const outer=startX+side*4, inner=startX-side*4;
+        curve(c,outer,startY,[[outer,ey-8,ex+side*5,ey-7,ex+side*5,ey-1],
+          [ex+side*2,ey+7,handX-5,handY+5,handX,handY+4],
+          [handX+4,handY+3,handX+3,handY-2,handX,handY-3],
+          [handX-7,handY,ex,ey+1,ex-side*2,ey-3],[ex-side*2,ey-5,inner,ey-7,inner,startY]],sleeve);
+        curve(c,outer,startY+1,[[outer,ey-8,ex+side*5,ey-7,ex+side*5,ey-1],
+          [ex+side*2,ey+7,handX-5,handY+5,handX,handY+4]],null,ink,.95);
+        curve(c,handX,handY-3,[[handX-7,handY,ex,ey+1,ex-side*2,ey-3]],null,ink,.8);
+        return;
+      } else {
+        const midX=(startX+handX)/2-2, midY=Math.max(startY,handY)+7;
+        sections=[[midX,midY,handX-6,midY,handX,handY]];
+        width=8.6;
+      }
+      curve(c,startX,startY,sections,null,ink,width+1.55);
+      curve(c,startX,startY,sections,null,sleeve,width);
+    };
+    c.lineCap='round';
+    if (id) {
+      drawSleeve(-8,-65,leftX,leftY);
+      drawSleeve(11,-63,handX,handY);
+    } else if (!overYardTea) {
+      drawSleeve(-17,-51,leftX,leftY,[-23,-33]);
+      drawSleeve(18,-51,handX,handY,[24,-33]);
+    }
+    c.save(); c.translate(x,y); c.rotate(reduced?0:-lift*(food==='tea'?.14:.10));
+    mealProp(c,food,pose);
+    c.restore();
+    oval(c,leftX,leftY,4.5,3.65,skin,ink,.85,-.36);
+    oval(c,handX,handY,4.45,3.7,skin,ink,.85,.30);
+    if (spoon && raisePhone<.3) {
+      c.save(); c.translate(spoonX,spoonY); c.rotate(angle);
+      path(c,[[2,0],[13,0]],null,food==='jam'?'#ac795c':'#a48769',1.85,false);
+      oval(c,0,0,4.1,2.55,p<taste?(food==='jam'?'#b575ae':'#99b77b'):'#eed4a9',ink,.7);
+      oval(c,-1,-.8,1.3,.62,'#fff0cc');
+      c.restore();
+    }
+    if (raisePhone>.25) {
+      c.save(); c.globalAlpha*=raisePhone;
+      c.translate(handX+2,handY-5); c.rotate(.37);
+      rect(c,-4,-9,8,15,2,'#df9482',ink,1.1); oval(c,-1,-6,1.4,1.35,'#765161');
+      if (raisePhone>.79) star(c,3,-13,3.4,'#fff1b2');
+      c.restore();
+    }
+    if (id==='nijika' && food==='pie' && p>.68) {
+      const wave=reduced?0:Math.sin((p-.68)*52)*7;
+      const lift=easeMotion((p-.68)/.09)*easeMotion((1-p)/.15);
+      c.save(); c.globalAlpha*=lift;
+      drawSleeve(-11,-64,-39,-68+wave);
+      oval(c,-39,-71+wave,5,5.3,skin,ink,.95,.35);
+      for (let i=0;i<3;i++) path(c,[[-45-i*3,-78-i*3],[-48-i*4,-83-i*4]],null,'#f4d58d',1.2,false);
+      c.restore();
+    }
+    if (!id && !overYardTea) {
+      const centered=pose.blink>.6;
+      if (pose.blush) {
+        oval(c,centered?-14:-6,-71,5.2,2.8,'#ef96867c',null,1,-.13);
+        oval(c,centered?14:26,-71,4.4,2.6,'#ef968682');
+      }
+      if (pose.mouth>.9 && lift<.56) {
+        const mx=centered?0:10;
+        oval(c,mx,-65.3,pose.mouth*.66,pose.mouth*.48,'#aa6b6a',null,1,-.12);
+      }
+    }
+    c.restore();
   }
 
   function workMotion(pose,age,reduced) {
@@ -1886,7 +2324,7 @@ const GardenArt = (() => {
     }
     const work=farmActions[action] && workMotion(action,age,reduced);
     const meal=action==='meal' && GardenData.recipeById[visual.meal];
-    const bite=meal ? (reduced?.53:Math.min(1,age/mealActionTime)) : 0;
+    const tasting=meal && mealMotion(meal,Math.min(1,age/meal.meal.duration),reduced);
     const jump=action==='jump' ? jumpMotion(age,reduced) : null;
     const guitar=action==='guitar' && !reduced ? guitarSway(s.track,motion.beat) : null;
     const stride=reduced ? easeMotion(walker.speed/170) : motion.stride;
@@ -1895,15 +2333,15 @@ const GardenArt = (() => {
     const step=walk && !reduced ? Math.sin(motion.walkGait*TAU) : 0;
     const turnAmount=turning ? Math.sin(Math.PI*motion.turn.age/turnTime) : 0;
     const front=turning && Math.abs(motion.turn.value)<.46;
-    const yardPose=['yard-tea','yard-feed','yard-pet'].includes(action);
-    let pose=work||yardPose?'work':meal?'idle':action;
+    const yardPose=['yard-tea','yard-feed','yard-pet','yard-throw'].includes(action);
+    let pose=work||yardPose||meal?'work':action;
     if (walk) {
       pose=stride>.115 && !front ? ((reduced?facing:motion.turn.value)<0?'left':'right') : 'idle';
     }
     if (pose==='idle' && !walk && !meal && s.track==='blues') pose='shy';
 
-    const air=(jump?.height || 0)*scale;
-    const clearance=(jump?.height || 0)/57;
+    const air=(jump?.height || tasting?.rise || 0)*scale;
+    const clearance=(jump?.height || tasting?.rise || 0)/57;
     const spread=1-.36*clearance;
     const contact=1-.64*clearance;
     if (landscapeReady()) softShadow(c,x+17*scale*spread,y+7*scale,
@@ -1932,23 +2370,31 @@ const GardenArt = (() => {
       c.rotate(facing*(action==='yard-pet'?.05:.035)*reach);
     }
     if (!reduced) {
-      const nibble=meal?Math.sin(bite*Math.PI)*(.025+Math.sin(bite*34)*.009):0;
       const breath=idle ? Math.sin(motion.idleAge*2.4)*.008 : 0;
       const lean=work ? work.lean*facing : walk ? motion.lean : guitar ? guitar.lean*facing : weight*.013+look*.019;
-      const bend=(work?.squash || jump?.squash || guitar?.bend || 0)+nibble*.48;
-      c.rotate(lean+facing*nibble);
+      const bend=(work?.squash || jump?.squash || guitar?.bend || 0)+(tasting?.squash || 0);
+      c.rotate(lean+facing*((tasting?.lean || 0)+(tasting?.head || 0)*.52));
       c.scale(1+bend*.47-breath*.55-turnAmount*.073,1-bend+breath+turnAmount*.022);
     }
     const clock=pose==='left'||pose==='right' ? (reduced?walker.gait:motion.walkGait)*.72 :
       pose==='guitar' ? motion.strum : age;
     const looking=idle && motion.look ? (Math.abs(motion.turn.value)>.55 ? (motion.turn.value<0?1:2) : 0) : undefined;
     const yardFrame=action==='yard-tea' && (reduced || age>.85) ? 3 : 2;
-    const frame=yardPose ? yardFrame : work?.frame ?? jump?.frame ?? looking;
+    const mealFrame=tasting && (tasting.blink>.6?3:tasting.lift>.7?1:2);
+    const frame=yardPose ? yardFrame : meal ? mealFrame : work?.frame ?? jump?.frame ?? looking;
     c.save();
-    if (work || yardPose) c.scale(facing,1);
+    if (work || yardPose || meal) c.scale(facing,1);
     const seat=action==='yard-tea'||action==='yard-pet' ? reach : 0;
     if (!sprite(c,0,0,1,outfit,pose,clock,reduced,frame,jump?.anchor,seat)) {
       character(c,0,0,1,t,{walking:pose==='left'||pose==='right',shy:pose==='shy',track:s.track,reduced});
+    }
+    if (action==='yard-throw') {
+      const toss=reduced?.6:easeMotion(age/.26);
+      const sleeve={pink:'#e8a7a1',maid:'#ede2d5',sailor:'#ece9e3',school:'#6c7687'}[outfit] || '#e8a7a1';
+      const hx=35+toss*14, hy=-48-toss*15;
+      curve(c,19,-44,[[29,-43,38,-46,hx,hy]],null,'#987d75',7.6);
+      curve(c,19,-44,[[29,-43,38,-46,hx,hy]],null,sleeve,5.8);
+      oval(c,hx+2,hy-1,4.5,3.2,'#f7dfcd','#ac887b',.84,-.43);
     }
     if (action==='yard-pet' && reach>.45) {
       const lift=reduced?0:Math.sin(age*9)*2.8;
@@ -1958,13 +2404,16 @@ const GardenArt = (() => {
       oval(c,51,-45+lift,4.6,3.2,'#f7dfcd','#ac887b',.85,-.26);
     }
     c.restore();
+    const sleeve={
+      pink:'#e6a19f', maid:'#433b4a', sailor:'#ebe6df', school:'#48566a'
+    }[outfit] || '#e6a19f';
     if (action==='yard-tea') {
       const sip=reduced?.38:.17+Math.min(1,age/4)*.67;
       c.save(); c.translate(0,13);
-      eat(c,GardenData.recipeById.tea,sip,facing,reduced);
+      eat(c,GardenData.recipeById.tea,mealMotion(GardenData.recipeById.tea,sip,reduced),facing,reduced,sleeve,null,true);
       c.restore();
     }
-    if (meal) eat(c,meal,bite,facing,reduced);
+    if (meal) eat(c,meal,tasting,facing,reduced,sleeve);
     if (work) workProp(c,action,work,facing,reduced);
     c.restore();
     if(pose==='guitar' && !visual.ensemble) {
@@ -2490,8 +2939,8 @@ const GardenArt = (() => {
 
   function boxVisible(s) { return s.equipped.includes('box') || s.sheltered || s.shyUntil > s.time || s.event === 'echo'; }
 
-  function visitRoute(from,to) {
-    const points=GardenPaths.route(from,to);
+  function visitRoute(from,to,avoidField=false) {
+    const points=GardenPaths.route(from,to,avoidField);
     let start=from, distance=0;
     const legs=points.map(end=>{
       const length=Math.hypot(end[0]-start[0],end[1]-start[1]);
@@ -2533,7 +2982,7 @@ const GardenArt = (() => {
     const timing=GardenData.visit, {age,remaining,departure}=timing.timing(v,s.time);
     let cached=visitorRoutes.get(v);
     if (!cached) {
-      const points=[timing.entrance,timing.welcome,...who.stops,timing.welcome];
+      const points=[timing.entrance,timing.welcome,who.stops[0],v.porch?timing.porch:who.stops[1],timing.welcome];
       const timetable=[[0,timing.arrivalSeconds],[10,14.8],[22,27.6],[34,39.4]];
       const plan=timetable.map(([start,end],i)=>({start,end,route:visitRoute(points[i],points[i+1])}));
       cached={plan};
@@ -2554,7 +3003,7 @@ const GardenArt = (() => {
   }
 
   function visitorLabel(s,visual,position) {
-    if (position[0]>=1280 || visual.friendActivity?.visit===s.visitor ||
+    if (position[0]>=1280 || visual.friendActivity?.visit===s.visitor || visual.sharedMeal?.visit===s.visitor ||
         (position[2] && visual.heldVisitor!==s.visitor)) return '';
     return visual.approachingVisitor===s.visitor?'波奇正在走来':GardenData.visitors[s.visitor.id].name;
   }
@@ -2584,7 +3033,7 @@ const GardenArt = (() => {
     const position=visitorPosition(s);
     if (!position) return null;
     const [vx,vy]=position, scale=playerSize(vy), dx=(x-vx)/scale, height=(vy-y)/scale;
-    const labelY=visitorBadgeY(vy,s.visitor.id);
+    const labelY=visitorBadgeY(vy,s.visitor.id)-(visual.companionMotion.get(s.visitor)?.umbrella || 0)*70;
     if (y>=labelY-26 && y<=labelY+4) {
       const label=visitorLabel(s,visual,position);
       if (label) {
@@ -2635,15 +3084,45 @@ const GardenArt = (() => {
     return null;
   }
 
+  function companionDining(visual,reduced,visit,area) {
+    const share=visual.sharedMeal;
+    if (!share || share.visit!==visit || share.area!==area) return null;
+    const {food,age,facing,reaction,id}=share;
+    const progress=Math.min(1,age/food.meal.duration);
+    const replyAt=food.id==='tea'?.66:id==='kita' && food.id==='jam'?.16:food.meal.taste;
+    const line=progress>=replyAt ? reaction.match(/^[^。！？]+[。！？]?/)[0] : '';
+    return {recipe:food,pose:mealMotion(food,progress,reduced),facing,line};
+  }
+
+  function companionComment(c,x,y,t,colors,dining,attention,reduced) {
+    if (dining?.line) {
+      badge(c,x,y,dining.line,colors,.94);
+      return true;
+    }
+    if (attention?.comment) {
+      const age=t-attention.comment.at;
+      if (age<3.4) {
+        const opacity=reduced ? .88 : .92*easeMotion(age/.24)*easeMotion((3.4-age)/.55);
+        badge(c,x,y,attention.comment.line,colors,opacity);
+        return true;
+      }
+    }
+    return false;
+  }
+
   function drawResident(c,t,s,v,reduced,area,place) {
     const [rx,ry]=place.resident, id=place.friend;
     const flash=v.outingMotion?.area===area?v.outingMotion:null;
     const sceneGesture=flash?t-flash.at:-1;
     if (!isResidentAway(s,v,id)) {
+      const attention=v.companionMotion.get(place), dining=companionDining(v,reduced,null,area);
       character(c,rx,ry,playerSize(ry),t,{
-        id,reduced,gesture:sceneGesture,together:flash?.kind==='together',attention:v.companionMotion.get(place)
+        id,reduced,gesture:sceneGesture,together:flash?.kind==='together',attention,dining
       });
-      badge(c,rx,visitorBadgeY(ry,id),GardenData.visitors[id].name,v.badgeColors);
+      const badgeY=visitorBadgeY(ry,id);
+      if (!companionComment(c,rx,badgeY,t,v.badgeColors,dining,attention,reduced)) {
+        badge(c,rx,badgeY,GardenData.visitors[id].name,v.badgeColors);
+      }
     }
     const [mx,my]=place.mark;
     const landmark=v.landmarkBadges.get(place.mark);
@@ -2690,6 +3169,113 @@ const GardenArt = (() => {
     }
   }
 
+
+  const umbrellaColors={
+    nijika:['#fff5c9','#eac773','#bb935b','#876b4b'],
+    ryo:['#e1edf2','#9ebdce','#7d9caf','#556f89'],
+    kita:['#ffe6df','#eba69f','#c77d85','#995e70']
+  };
+
+  function umbrellaStep(actor,wantsOpen,t,dt,reduced) {
+    if (actor.umbrella===undefined) actor.umbrella=0;
+    if (actor.umbrellaWanted && !wantsOpen && actor.umbrella>.72) {
+      actor.umbrellaShake=t;
+      GardenAudio.play('yard-umbrella');
+    }
+    actor.umbrellaWanted=wantsOpen;
+    actor.umbrellaNow=t;
+    actor.umbrella=reduced?Number(wantsOpen):
+      Math.max(0,Math.min(1,actor.umbrella+(wantsOpen?dt/.37:-dt/.45)));
+  }
+
+  function drawUmbrella(c,x,y,scale,id,actor,side,reduced) {
+    if (!actor || actor.umbrella===undefined) return;
+    const clock=actor.umbrellaNow, t=reduced?0:clock;
+    const open=easeMotion(actor.umbrella);
+    const [light,color,shade,edge]=umbrellaColors[id];
+    c.save(); c.translate(x,y); c.scale(scale,scale);
+    if (open>.002) {
+      const bob=reduced?0:Math.sin((actor.stride || 0)*5+t*3.2)*(actor.stride>.15?2.7:1.25);
+      const raised=(id==='nijika'?-173:-163)+bob+(1-open)*21;
+      const hand=38*side;
+      const cap=(8+(1-open)*side*48)-bob*.3;
+      curve(c,cap,raised-29,[[cap+17*side,raised+9,hand-7*side,-112,hand,-75],
+        [hand+4*side,-67,hand-3*side,-66,hand-6*side,-72]],null,edge,2.25);
+      c.save(); c.translate(cap,raised); c.rotate(side*(1-open)*.22);
+      c.scale(.045+open*.955,.40+open*.6);
+      const paint=watercolor(c,light,color,shade,-29,-41,18,12);
+      curve(c,-68,3,[[-59,-22,-33,-42,0,-44],[32,-42,57,-23,68,3],
+        [52,-6,35,-7,23,3],[9,-4,-9,-4,-23,3],[-38,-7,-55,-6,-68,3]],paint,edge,1.65);
+      c.save(); c.clip();
+      if (id==='ryo') {
+        for (let i=-4;i<=4;i++) {
+          path(c,[[i*15-15,-45],[i*15+6,5]],null,'#eff8fc79',2.3,false);
+          path(c,[[-70,-29+i*8],[70,-32+i*8]],null,'#4b6e8738',1.8,false);
+        }
+      } else if (id==='kita') {
+        for (let i=0;i<35;i++) {
+          const a=noise(i+91)*128-64, b=-43+noise(i+726)*48;
+          oval(c,a,b,1.35+noise(i)*1.01,1.62,'#fff3e2a8');
+        }
+      } else {
+        curve(c,-69,-4,[[-45,-20,35,-20,68,-4],[31,-10,-29,-10,-69,-4]],'#fff4c681');
+      }
+      c.restore();
+      curve(c,-23,3,[[-18,-19,-12,-36,0,-44],[13,-37,20,-18,23,3]],null,edge+'a1',.88);
+      curve(c,-62,-4,[[-52,-22,-33,-35,-9,-40]],null,'#ffffeab3',1.2);
+      path(c,[[0,-47],[0,-42]],null,edge,1.8,false);
+      for (let i=-2;i<=2;i++) {
+        oval(c,i*23,2,1.35,1.6,edge);
+        const p=wrap(t*(1.7+noise(i+418))+(i+2)*.41,1);
+        const edgeY=-41+Math.abs(i)*Math.abs(i)*6.1;
+        c.globalAlpha*=.89;
+        oval(c,i*23+p*5,edgeY-18*p*(1-p)*3,1.4,1.8,'#e5f7f5e2');
+      }
+      c.restore();
+    }
+    const shake=clock-actor.umbrellaShake;
+    if (shake>=0 && shake<.62) {
+      c.globalAlpha*=1-shake/.62;
+      const p=reduced?.48:shake/.62;
+      for (let i=0;i<9;i++) {
+        const a=(i-4)*.26;
+        const dx=Math.sin(a)*(14+55*p)+side*(16+p*16);
+        const dy=-161-Math.cos(a)*22*p+64*p*p;
+        oval(c,dx,dy,1.4,2.3,'#e1f3f3',null,1,a);
+      }
+    }
+    c.restore();
+  }
+
+  function umbrellaGrip(c,id,umbrella,profile=false) {
+    const [,,shade,edge]=umbrellaColors[id];
+    const sleeve=id==='nijika'?'#f7e8ca':GardenData.visitors[id].outfit;
+    const lift=easeMotion(umbrella*3);
+    const sx=profile?8:18, sy=profile?-60:-62;
+    const x=22+lift*16, y=-43-lift*30;
+    curve(c,sx,sy,[[sx+4,sy+10,x-8,y+18,x,y]],null,edge,9.5);
+    curve(c,sx,sy,[[sx+4,sy+10,x-8,y+18,x,y]],null,sleeve,7.5);
+    oval(c,x-.5,y-1.3,3.55,4.2,'#f3d9bf',shade,.86,-.28);
+    path(c,[[x+2,y-4],[x+1,y+2]],null,edge,1.15,false);
+  }
+
+  function visitorInterest(s,x,y,bocchiX,playing) {
+    if (playing) return { kind:'music', side:Math.sign(bocchiX-x) };
+    let interest=null, closest=137;
+    for (let i=0;i<s.plots.length;i++) {
+      const {form,growth}=s.plots[i];
+      const kind=form==='blues' || form==='rock' ? form : growth>=1 ? 'ripe' : null;
+      if (!kind) continue;
+      const [px,py]=plotCenter(i,s.size);
+      const distance=Math.hypot(px-x,py-y);
+      if (distance<closest) {
+        closest=distance;
+        interest={kind,side:Math.sign(px-x)};
+      }
+    }
+    return interest;
+  }
+
   function updateActors(walker,s,t,visual,dt,reduced) {
     const {motion,pose,position:{x,y,facing}}=walker;
     const companions=visual.companionMotion;
@@ -2700,24 +3286,67 @@ const GardenArt = (() => {
       .filter(place=>!isResidentAway(s,visual,place.friend))
       .map(place=>({key:place,at:place.resident}));
     if (visual.visitor) actors.push({key:s.visitor,at:visual.visitor});
+    if (ensembleOnStage(visual)) {
+      GardenData.ensemble.players.forEach((key,index)=>{
+        const {x,y,arrival,ending,distance}=ensemblePlayerPosition(key,index,visual,reduced);
+        const moving=arrival<.98 || ending>.01;
+        const pace=Math.sin((visual.ensemble?arrival:ending)*Math.PI)*.56;
+        actors.push({key,at:[x,y,moving,pace,1,distance/companionWalks[key.id].stride]});
+      });
+    }
     let nearest=240, look=0;
+    const nodBeat=pose==='guitar'?guitarSway(s.track,motion.beat).lean*14:0;
     for (const {key,at:[cx,cy,moving,pace,direction,stride]} of actors) {
       const walking=moving && key!==visual.heldVisitor;
       const stop=companions.get(key) || {
-        turn:{value:0,from:0,target:0,age:turnTime},greet:Infinity,near:false,step:null
+        turn:{value:direction || 0,from:direction || 0,target:direction || 0,age:turnTime},
+        greet:Infinity,near:false,step:null,stopAge:walkSettleTime,stride:0,lean:0,walkAge:0,
+        music:0,interest:null,nextComment:t+2
       };
       const dx=x-cx, distance=Math.hypot(dx,y-cy);
+      if (key===s.visitor) {
+        const shelter=cx>893 && cx<1187 && cy>376 && cy<412;
+        const talking=key===visual.heldVisitor && (distance<136 || visual.inDialogue);
+        umbrellaStep(stop,s.weather==='rain' && !shelter && !talking &&
+          visual.friendActivity?.visit!==key && visual.sharedMeal?.visit!==key,t,dt,reduced);
+      } else if (ensembleOnStage(visual) && GardenData.ensemble.players.includes(key)) {
+        umbrellaStep(stop,s.weather==='rain' && moving,t,dt,reduced);
+      }
       const near=!walker.inBox && (distance<(stop.near?256:240));
       stop.greet=near && !walking && !reduced ? (stop.near?stop.greet+dt:0) : Infinity;
       stop.near=near && !walking && !reduced;
-      const turn=walking ? direction : near && Math.abs(dx)>12 ? Math.sign(dx) : 0;
-      updateTurn(stop.turn,reduced?0:turn,dt,.26);
+      updateWalk(stop,walking,stride,pace || 0,direction || 0,dt);
+      if (walking && Math.abs(direction)>.12) stop.facing=Math.sign(direction);
+      const movingSide=walking || stop.stride>.115;
+      let turn=movingSide ? stop.facing || 1 : near && Math.abs(dx)>12 ? Math.sign(dx) : 0;
+      if (key===s.visitor && !movingSide && key!==visual.heldVisitor) {
+        const interest=visitorInterest(s,cx,cy,x,pose==='guitar' && s.map==='yard');
+        if (interest) turn=interest.side;
+        if (interest?.kind!==stop.interest) {
+          stop.interest=interest?.kind;
+          stop.nextComment=t+(interest?.kind==='music'?1.8:2.6);
+          stop.comment=null;
+        }
+        if (interest && t>=stop.nextComment) {
+          const lines=GardenData.gardenCompanionship[key.id];
+          const line=interest.kind==='music' && stop.commentedToMusic ? '♪' : lines[interest.kind];
+          stop.comment={line,at:t};
+          stop.commentedToMusic=interest.kind==='music' && !stop.commentedToMusic;
+          stop.nextComment=t+(interest.kind==='music'?8.2:13);
+        }
+      } else {
+        stop.interest=null;
+        stop.comment=null;
+      }
+      const music=stop.interest==='music' && !reduced ? nodBeat : 0;
+      stop.music+=(music-stop.music)*(1-Math.exp(-dt*10));
+      updateTurn(stop.turn,turn,dt);
       const step=walking?Math.floor(stride*2):null;
-      if (!reduced && step!==null && stop.step!==null && step===stop.step+1 && pace>.14) {
+      if (!reduced && step!==null && stop.step!==null && step===stop.step+1 && stop.stride>.19 &&
+          !(stop.turn.age<turnTime && Math.abs(stop.turn.value)<.46)) {
         const rig=companionWalks[key.id];
-        const foot=companionFoot(rig,step*.5,step%2,stop.turn.value,easeMotion(pace/.40));
-        const scale=playerSize(cy)*companionScale;
-        stepDust(particles,cx+(foot.x-GardenData.companionSprite.width/2)*scale,cy,step,.49,t,0);
+        const foot=companionFoot(rig,step*.5,step%2,stop.stride);
+        stepDust(particles,cx+foot.x*(Math.sign(stop.turn.value) || 1)*playerSize(cy),cy,step,.49,t,0);
       }
       stop.step=step;
       companions.set(key,stop);
@@ -2733,27 +3362,7 @@ const GardenArt = (() => {
     motion.idleAge=pose==='idle'?motion.idleAge+dt:0;
     motion.look=pose==='idle' && motion.idleAge>3.4 && (motion.idleAge-3.4)%10<2.6 ? look : 0;
     updateTurn(motion.turn,reduced?facing:motion.look || facing,dt);
-    if (walking) {
-      motion.walkAge=motion.wasWalking?motion.walkAge+dt:dt;
-      motion.stopAge=0;
-      motion.walkGait=walker.gait;
-      const strength=(.23+.77*easeMotion(walker.speed/170))*easeMotion(motion.walkAge/.14);
-      motion.stride+=(strength-motion.stride)*(1-Math.exp(-dt*23));
-      const lean=.054*motion.heading*motion.stride;
-      motion.lean+=(lean-motion.lean)*(1-Math.exp(-dt*22));
-    } else if (motion.stopAge<walkSettleTime) {
-      if (motion.wasWalking) {
-        motion.stopStride=motion.stride; motion.stopLean=motion.lean;
-        motion.stopGait=motion.walkGait;
-      }
-      motion.stopAge=Math.min(walkSettleTime,motion.stopAge+dt);
-      const settle=easeMotion(motion.stopAge/walkSettleTime);
-      motion.stride=motion.stopStride*(1-settle);
-      motion.lean=motion.stopLean*(1-settle);
-      const contact=Math.ceil(motion.stopGait*2)/2;
-      motion.walkGait=motion.stopGait+(contact-motion.stopGait)*settle;
-    }
-    motion.wasWalking=walking;
+    updateWalk(motion,walking,walker.gait,.23+.77*easeMotion(walker.speed/170),motion.heading,dt);
     if (!reduced) for (const contact of motion.contacts) {
       const grass=turfPatches.some(patch=>turfCoverage(patch,contact.x,contact.y)>.45);
       if (grass && plotAt(contact.x,contact.y,s.size)<0 && !walker.onDeck()) {
@@ -2790,7 +3399,7 @@ const GardenArt = (() => {
     const { lead, players, title }=GardenData.ensemble;
     const playing=visual.ensemble;
     if (playing) glow(c,278,461,185,'#ffe4a7',.19);
-    const cast=players.map((artist,index)=>({...artist,...ensemblePlayerPosition(artist,index,visual,reduced)}));
+    const cast=players.map((artist,index)=>({...artist,attention:visual.companionMotion.get(artist),...ensemblePlayerPosition(artist,index,visual,reduced)}));
     cast.push({ ...walker.position, color: lead.color });
     cast.sort((a,b)=>a.y-b.y);
     for (const artist of cast) {
@@ -2798,7 +3407,7 @@ const GardenArt = (() => {
         const {arrival,ending}=artist;
         c.save(); c.globalAlpha*=(.27+arrival*.73)*(1-ending);
         character(c,artist.x,artist.y,playerSize(artist.y),playing?visual.ensembleAge:t,{
-          id:artist.id,playing:playing && arrival>.90,walking:arrival<.98 || ending>.01,
+          id:artist.id,playing:playing && arrival>.97,walking:arrival<.98 || ending>.01,attention:artist.attention,
           motion:Math.sin((playing?arrival:ending)*Math.PI)*.4,
           stride:artist.distance/companionWalks[artist.id].stride,reduced
         });
@@ -2866,50 +3475,465 @@ const GardenArt = (() => {
     }
   }
 
-  function weather(c,t,kind,reduced) {
-    if(kind > 0) {
-      c.save(); c.globalAlpha=kind*.75;
-      c.fillStyle='#899ca530'; c.fillRect(0,0,W,H);
-      for(let i=0;i<128;i++) {
-        const speed=105+noise(i*5)*105;
-        const xx=(noise(i*7)*W+t*(reduced?0:speed*.27))%W;
-        const yy=(noise(i*4+47)*H+t*(reduced?0:speed))%H;
-        path(c,[[xx,yy],[xx+4+noise(i)*4,yy+12+noise(i+4)*13]],null,i%3?'#deeff0a2':'#a4c6d28f',1.1,false);
+
+  const wrap = (value, period) => ((value % period) + period) % period;
+  const wind = t => .55 + Math.sin(t * .54) * .29 + Math.sin(t * 1.24 + .6) * .16;
+  const windTravel = t => .55 * t - .29 / .54 * Math.cos(t * .54) - .16 / 1.24 * Math.cos(t * 1.24 + .6);
+  const scatter = (count, seed) => Array.from({length:count}, (_, i) =>
+    Array.from({length:6}, (_, j) => noise(seed + i * 11 + j * 631)));
+  const scratch = (width,height) => {
+    const image=document.createElement('canvas');
+    image.width=width; image.height=height;
+    return image.getContext('2d');
+  };
+
+  const rainLayers = [
+    { drops:scatter(176,102), length:13, speed:310, width:1, alpha:.32 },
+    { drops:scatter(99,356), length:24, speed:545, width:1.55, alpha:.52 },
+    { drops:scatter(23,612), length:43, speed:790, width:2.3, alpha:.55 }
+  ];
+  function rainBrush(layer) {
+    const brush=scratch(8,64);
+    const ink=brush.createLinearGradient(0,0,0,64);
+    ink.addColorStop(0,'#b4d3e500'); ink.addColorStop(.58,'#c0dce674');
+    ink.addColorStop(.94,'#e4f6fbdf'); ink.addColorStop(1,'#ebf6fc76');
+    brush.lineCap='round'; brush.strokeStyle=ink; brush.lineWidth=layer.width;
+    brush.beginPath(); brush.moveTo(4,1); brush.lineTo(4,63); brush.stroke();
+    return brush.canvas;
+  }
+
+  function rainCurtain(c,t,strength,reduced,winter,front) {
+    if (strength<.012) return;
+    c.save();
+    rainLayers.forEach((layer,index)=>{
+      if (front !== (index===2)) return;
+      if (!layer.brush) layer.brush=rainBrush(layer);
+      const gust=wind(t+index*.15), tilt=-.085-gust*.27;
+      const count=Math.ceil(layer.drops.length*(reduced?.22:1)*(winter?.54:1));
+      const travel=layer.speed*(t*.085+windTravel(t)*.27);
+      c.save();
+      for (let i=0;i<count;i++) {
+        const [a,b,r,phase,opacity,length]=layer.drops[i];
+        const speed=layer.speed*(.85+r*.31);
+        const x=wrap(a*(W+100)+travel*(.85+r*.31),W+100)-50;
+        const y=wrap(b*(H+80)+t*speed,H+80)-40;
+        const span=layer.length*(.52+length*.71);
+        c.globalAlpha=strength*layer.alpha*(.56+.44*opacity)*(.72+.28*gust)*
+          (index===2?easeMotion((gust+phase-.24)*1.4):1);
+        c.translate(x,y); c.rotate(tilt);
+        c.drawImage(layer.brush,-4,-span,8,span);
+        c.rotate(-tilt); c.translate(-x,-y);
       }
-      for(let i=0;i<15;i++) {
-        const p=(t*.7+noise(i))%1, x=noise(i*7+61)*W, y=396+noise(i*8+24)*315;
-        oval(c,x,y,4+p*9,2+p*4,null,`rgba(234,248,243,${(1-p)*.61})`,1.1);
+      c.restore();
+    });
+    c.restore();
+  }
+
+  const groundRain=scatter(124,713);
+  const pondRain=scatter(46,419);
+  function rainImpact(c,x,y,p,water,scale=1) {
+    const radius=(3+p*(water?17:12))*scale, aspect=water?.35:.32;
+    oval(c,x,y,radius,radius*aspect,null,water?'#e3f5eebc':'#bedce68e',.9);
+    if (p>.12) oval(c,x,y,radius*.66,radius*aspect*.66,null,'#9bbdca96',.74);
+    if (p>.40) return;
+    const jump=p/.40;
+    c.fillStyle=water?'#ecfbf1':'#e1eff3';
+    for (let i=-1;i<=1;i++) {
+      const loft=(i?5:9)*scale*4*jump*(1-jump);
+      oval(c,x+i*(2+jump*9)*scale,y-loft,scale*(i?.72:1),scale*1.3,c.fillStyle);
+    }
+  }
+
+  function wetGround(c,t,strength,reduced,winter,homeVisible,camera,paintedRoof) {
+    if (strength<.025) return;
+    c.save();
+    const wet=strength*(winter?.60:1);
+    const {x:left,y:top,zoom}=camera, width=W/zoom, height=H/zoom;
+    groundRain.forEach(([u,v,r,delay,depth],i)=>{
+      if (reduced && i%4) return;
+      const x=640+(u-.5)*1560, y=338+v*510;
+      if (x<left-18 || x>left+width+18 || y<top || y>top+height ||
+          x>884 && x<1124 && y>495 && y<609 || x>904 && x<1193 && y<392) return;
+      const p=wrap(t*(1.0+r*.8)+delay,1.44);
+      if (p>=1) return;
+      c.globalAlpha=wet*(1-p)*(.20+.43*depth);
+      rainImpact(c,x,y,p,false,.70+v*.35);
+    });
+    if (homeVisible) {
+      c.save(); c.clip(pondWater);
+      pondRain.forEach(([u,v,r,delay],i)=>{
+        if (reduced && i%4) return;
+        const p=wrap(t*(.95+r*.58)+delay,1.4);
+        if (p>=1) return;
+        c.globalAlpha=wet*(1-p)*.79;
+        rainImpact(c,898+u*218,512+v*85,p,true);
+      });
+      c.restore();
+      const eaves=paintedRoof?[[919,274],[942,282],[975,289],[1081,297],[1120,287],[1164,278]]:
+        [[908,260],[929,251],[968,224],[1092,234],[1130,257],[1174,268]];
+      eaves.forEach(([x,y],i)=>{
+        const p=wrap(t*(.75+noise(i+7)*.4)+i*.327,1), floor=395+(i%3)*4;
+        c.globalAlpha=wet*.74;
+        if (p<.24) {
+          oval(c,x,y+p*21,1.6,2+p*13,'#dfedf0c2');
+        } else if (p<.73) {
+          const fall=(p-.24)/.49, dy=y+(floor-y)*fall*fall;
+          oval(c,x+fall*3,dy,1.42,1.65+fall*3.3,'#dceef3d6');
+          oval(c,x+fall*3-.35,dy+1,.52,1.05,'#fcfffc');
+        } else {
+          const k=(p-.73)/.27;
+          c.globalAlpha=wet*(1-k)*.70;
+          rainImpact(c,x+3,floor,k,false,.67);
+        }
+      });
+    }
+    c.restore();
+  }
+
+  function fogTile(seed) {
+    const width=768, height=138, brush=scratch(width,height);
+    scatter(44,seed).forEach(([a,b,r,q,alpha,tail])=>{
+      for (const offset of [-width,0,width]) {
+        brush.save(); brush.translate(a*width+offset,30+b*78+Math.sin(a*TAU*2)*14);
+        brush.scale(90+r*167,8+q*26+tail*11);
+        const veil=brush.createRadialGradient(0,0,0,0,0,1);
+        veil.addColorStop(0,'#e5edec');
+        veil.addColorStop(.34,'#dce8e7b8');
+        veil.addColorStop(.72,'#e8eddf43');
+        veil.addColorStop(1,'#edf3ed00');
+        brush.globalAlpha=.055+alpha*.115;
+        brush.fillStyle=veil; brush.fillRect(-1,-1,2,2);
+        brush.restore();
       }
+    });
+    return brush.canvas;
+  }
+
+  const fogBands = [
+    { speed:7, parallax:.13, y:61, height:230, opacity:.92, seed:612 },
+    { speed:-13, parallax:.38, y:206, height:256, opacity:.74, seed:497 },
+    { speed:23, parallax:.64, y:458, height:192, opacity:.66, seed:281 }
+  ];
+  const vapor=scatter(24,625);
+  const daylightBeams = {
+    morning:{ slope:.66, origin:165, hue:'#fff0bd', opacity:.70 },
+    afternoon:{ slope:-.33, origin:974, hue:'#fff4ce', opacity:.48 },
+    dusk:{ slope:-1.04, origin:1180, hue:'#ffd49c', opacity:.85 }
+  };
+
+  function fogBand(c,t,camera,strength,index) {
+    if (strength<.015) return;
+    const band=fogBands[index];
+    if (!band.image) band.image=fogTile(band.seed);
+    const offset=wrap(t*band.speed-camera.x*band.parallax,band.image.width);
+    const y=band.y+Math.sin(t*.2+index)*12;
+    c.save(); c.globalAlpha=strength*band.opacity;
+    for (let x=offset-band.image.width;x<W;x+=band.image.width) {
+      c.drawImage(band.image,x,y,band.image.width,band.height);
+    }
+    c.restore();
+  }
+
+  function humidity(c,t,rain,fog,reduced) {
+    const opacity=Math.max(rain,fog*.55);
+    if (opacity<.024) return;
+    c.save(); c.globalAlpha=opacity;
+    const wash=c.createLinearGradient(0,0,0,H);
+    wash.addColorStop(0,'#758fa65e');
+    wash.addColorStop(.28,'#adc8d13e');
+    wash.addColorStop(.59,'#bad4df16');
+    wash.addColorStop(1,'#a5bfc600');
+    c.fillStyle=wash; c.fillRect(0,0,W,H);
+    for (let i=0;i<vapor.length;i++) {
+      if (reduced && i%4) continue;
+      const [a,b,r,phase,size]=vapor[i];
+      const x=wrap(a*(W+42)+t*(3+r*6),W+42)-21;
+      const y=184+b*488+Math.sin(t*.35+phase*TAU)*10;
+      c.globalAlpha=opacity*(.06+.16*(.5+.5*Math.sin(t*.9+i)));
+      oval(c,x,y,.7+size*2,1+size*.9,'#e6f4ef');
+    }
+    c.restore();
+  }
+
+  function sunBrush(spec) {
+    const brush=scratch(220,520);
+    const sides=brush.createLinearGradient(0,0,220,0);
+    sides.addColorStop(0,spec.hue+'00'); sides.addColorStop(.47,spec.hue+'c2');
+    sides.addColorStop(.71,spec.hue+'48'); sides.addColorStop(1,spec.hue+'00');
+    brush.fillStyle=sides; brush.fillRect(0,0,220,520);
+    brush.globalCompositeOperation='destination-in';
+    const falloff=brush.createLinearGradient(0,0,0,520);
+    falloff.addColorStop(0,'#ffffff00'); falloff.addColorStop(.31,'#ffffff93');
+    falloff.addColorStop(.58,'#ffffff77'); falloff.addColorStop(1,'#ffffff00');
+    brush.fillStyle=falloff; brush.fillRect(0,0,220,520);
+    return brush.canvas;
+  }
+
+  function sunshine(c,t,visual) {
+    const mix=(1-visual.rain)*(1-visual.fog)*(1-visual.night);
+    if (mix<.018) return;
+    const cloudShift=Math.sin(t*.076)*158-visual.camera.x*.11;
+    c.save();
+    for (let i=0;i<3;i++) {
+      c.save(); c.translate(160+i*479+cloudShift,332+i%2*94); c.scale(278,90);
+      const shade=c.createRadialGradient(0,0,0,0,0,1);
+      shade.addColorStop(0,'#4e665733'); shade.addColorStop(.53,'#60796b1f'); shade.addColorStop(1,'#61746900');
+      c.globalAlpha=mix*.38; c.fillStyle=shade; c.fillRect(-1,-1,2,2); c.restore();
+    }
+    for (const [period,spec] of Object.entries(daylightBeams)) {
+      const alpha=mix*spec.opacity*visual.sun[period];
+      if (alpha<.005) continue;
+      if (!spec.brush) spec.brush=sunBrush(spec);
+      for (let i=0;i<5;i++) {
+        c.save(); c.translate(spec.origin+(i-2)*147+Math.sin(t*.12+i)*16,-174+i%2*41);
+        c.rotate(-Math.atan(spec.slope));
+        c.globalAlpha=alpha*(.45+noise(i+390)*.42);
+        c.drawImage(spec.brush,-78-i*6,0,92+i*24,830);
+        c.restore();
+      }
+      glow(c,spec.origin,22,325,spec.hue,alpha*.32);
+    }
+    c.restore();
+  }
+
+  const breezes=scatter(7,729);
+  function windRibbons(c,t,visual,reduced) {
+    if (reduced) return;
+    const daylight=(1-visual.rain)*(1-visual.fog)*(1-visual.night);
+    if (daylight<.03) return;
+    c.save();
+    breezes.forEach(([a,b,r,delay],i)=>{
+      const age=wrap(t+delay*27+i*3.87,24);
+      if (age>5.2) return;
+      const p=age/5.2, x=40+a*1000+p*(68+r*186), y=245+b*342-20*Math.sin(p*Math.PI);
+      const span=82+r*119;
+      const fade=c.createLinearGradient(x-span,y,x+span*.45,y);
+      fade.addColorStop(0,'#fff6d400'); fade.addColorStop(.53,'#fff7de7d');
+      fade.addColorStop(.82,'#fff8e4b8'); fade.addColorStop(1,'#fffbef00');
+      c.globalAlpha=daylight*Math.sin(p*Math.PI)*(.26+wind(t)*.40);
+      curve(c,x-span,y+9,[[x-span*.53,y-20,x-span*.22,y+9,x,y-1],
+        [x+span*.21,y-18,x+span*.34,y-17,x+span*.45,y-11]],null,fade,1.25+r);
+      curve(c,x-span*.78,y+18,[[x-span*.32,y-2,x-span*.18,y+23,x+span*.22,y+5]],null,fade,.8);
+    });
+    c.restore();
+  }
+
+
+  const skyFlakes = [scatter(36,333),scatter(24,866),scatter(15,413)];
+  const springPetals = [scatter(19,222),scatter(11,830),scatter(6,410)];
+  const autumnLeaves = [scatter(13,394),scatter(8,557),scatter(5,625)];
+  const fireflyTracks = scatter(46,780);
+  let fireflyBrush;
+
+  function petal(c,pink) {
+    curve(c,0,4.8,[[-2.6,3,-5.6,.3,-4.4,-3.2],[-3.7,-5.9,-1.3,-5.4,0,-3.4],
+      [1.7,-5.7,4.5,-5.7,4.7,-2.9],[5,.2,2.5,3.3,0,4.8]],pink?'#f2aac3':'#ffcfe0');
+    curve(c,0,4.5,[[-2.1,2.1,-4.1,-1.6,-2.8,-3.2],[-1.4,-4,0,-2.9,.7,-1],
+      [1.2,1.4,.6,3,0,4.5]],'#fff2e4a9');
+    path(c,[[0,3],[-.7,.5]],null,'#b9699099',.65,false);
+  }
+
+  function autumnLeaf(c,maple) {
+    if (maple) {
+      path(c,[[0,-8],[1.6,-4],[3.6,-5],[3.3,-2],[7,-4],[5.9,.4],[7.4,1.7],
+        [2.2,3.2],[2.6,5],[0,4],[-2.7,5],[-2.1,3.1],[-6.9,2],[-6,.1],[-7.2,-4],
+        [-3.3,-2.3],[-3.8,-5],[-1.7,-4]],'#d47d5d','#a65b4b',.52);
+      path(c,[[-5.7,-2],[0,4],[5.5,-2.2]],null,'#f7c58fa5',.64,false);
+    } else {
+      curve(c,0,4,[[-1,2,-9,-2,-7.1,-5.5],[-5.2,-7,-3,-8,-.6,-7.5],[-.4,-5.8,.3,-6.7,.8,-7.7],
+        [3.9,-8,6,-7,7.1,-5.6],[9,-2,1,2,0,4]],'#edbf6b','#b69153',.53);
+      for (const x of [-4.8,-2,2,4.8]) path(c,[[0,3],[x,-5]],null,'#fff3ab8e',.54,false);
+    }
+    path(c,[[0,6.7],[0,2],[0,-5]],null,maple?'#a85848bb':'#be8d4fbc',.60,false);
+  }
+
+  function snowflake(c,depth,fine) {
+    if (depth<2 || fine) {
+      oval(c,0,0,depth===0?1.25:2,depth===0?1.18:1.84,'#fbfffc');
+      return;
+    }
+    for (let j=0;j<6;j++) {
+      c.rotate(TAU/6);
+      path(c,[[0,0],[0,-5.7]],null,'#f5fdff',.85,false);
+      path(c,[[-1.7,-4.5],[0,-3],[1.7,-4.5]],null,'#f5fdff',.68,false);
+    }
+    oval(c,0,0,1.12,1.1,'#ffffff');
+  }
+
+  function seasonalFall(c,t,visual,reduced,front) {
+    c.save();
+    for (const [id,layers] of [['spring',springPetals],['autumn',autumnLeaves],['winter',skyFlakes]]) {
+      const opacity=visual.seasons[id];
+      if (opacity<.016) continue;
+      layers.forEach((points,depth)=>{
+        if (front !== (depth===2)) return;
+        points.forEach(([u,v,r,phase,time,size],i)=>{
+          if (reduced && i%3) return;
+          const winter=id==='winter';
+          const span=H+86, speed=(winter?34:23)+depth*16+r*21;
+          const progress=wrap(v+t*speed/span,1);
+          const landing=id==='autumn'?.78+time*.135:1;
+          const settled=Math.min(progress,landing), clock=t-(progress-settled)*span/speed;
+          const angle=phase*TAU+clock*(.42+r*1.42);
+          const x=wrap(u*(W+120)+windTravel(clock)*(16+depth*13)+Math.sin(angle*.60)*31,W+120)-60;
+          const y=settled*span-44;
+          c.save(); c.translate(x,y); c.rotate(angle);
+          const scale=(.43+depth*.34)*(.72+size*.5);
+          const flip=winter?1:.3+.7*Math.abs(Math.cos(angle*.83));
+          if (progress>landing) c.scale(1,1-.56*easeMotion((progress-landing)*36));
+          c.scale(scale*flip,scale);
+          c.globalAlpha=opacity*(.62+depth*.15)*easeMotion(progress*13)*easeMotion((1-progress)*8)*
+            (winter?1:1-visual.rain*.55);
+          if (winter) snowflake(c,depth,time<.47);
+          else if (id==='spring') petal(c,i%3);
+          else autumnLeaf(c,i%3!==0);
+          c.restore();
+        });
+      });
+    }
+    c.restore();
+  }
+
+  function seasonWash(c,visual) {
+    const coverage=.095-.038*visual.night;
+    c.save();
+    for (const {id,light} of GardenData.seasons) {
+      const opacity=visual.seasons[id];
+      if (opacity<.01) continue;
+      const wash=c.createLinearGradient(0,0,W*.35,H);
+      wash.addColorStop(0,light+'df');
+      wash.addColorStop(.62,light+'70');
+      wash.addColorStop(1,light+'19');
+      c.globalAlpha=coverage*opacity*(id==='winter'?1.35:1);
+      c.fillStyle=wash; c.fillRect(0,0,W,H);
+    }
+    c.restore();
+  }
+
+  function summerLights(c,t,visual,reduced) {
+    const twilight=Math.max(visual.night,visual.dusk*.8);
+    const summer=visual.seasons.summer;
+    const glowLevel=(1-visual.rain*.75)*twilight;
+    if (glowLevel<.025) return;
+    if (!fireflyBrush) {
+      const brush=scratch(44,44);
+      glow(brush,22,22,22,'#e4ec9a',.66);
+      glow(brush,22,22,8,'#fff0a5',.68);
+      fireflyBrush=brush.canvas;
+    }
+    const {x:left,y:top,zoom}=visual.camera;
+    c.save();
+    fireflyTracks.forEach(([a,b,phase,speed,r,size],i)=>{
+      if (reduced && i%4) return;
+      const extra=i>=10;
+      const opacity=glowLevel*(extra?summer:.49+.48*summer);
+      if (opacity<.02) return;
+      const age=t*(.51+speed*.41)+phase*TAU;
+      const cluster=i%3;
+      const anchorX=cluster===0?1012:cluster===1?1100:-788;
+      const anchorY=cluster===0?551:cluster===1?762:478;
+      const spread=cluster===0?130:cluster===1?225:134;
+      const x=anchorX+(a-.5)*spread*2+Math.sin(age)*26+Math.sin(age*1.76+b*TAU)*11;
+      const y=anchorY-54+b*122+Math.cos(age*.74)*18+Math.sin(age*2.08)*6;
+      if (x<left-25 || x>left+W/zoom+25 || y<top-25 || y>top+H/zoom+25) return;
+      const pulse=.5+.5*Math.sin(age*2.8+size*TAU);
+      const diameter=12+r*17+pulse*9;
+      c.globalAlpha=opacity*(.12+.88*pulse*pulse);
+      c.drawImage(fireflyBrush,x-diameter/2,y-diameter/2,diameter,diameter);
+      oval(c,x,y,1+r*1.16,.85+r*.85,i%3?'#f9edab':'#e1ef94');
+    });
+    c.restore();
+  }
+
+  function snowEdge(c,points,width) {
+    for (let i=1;i<points.length;i++) {
+      const [x,y]=points[i-1], [a,b]=points[i];
+      const dx=a-x, dy=b-y, depth=width*(.73+.26*noise(x+b));
+      const ledge=[[x+dx*.31,y+dy*.31-depth*.25,x+dx*.74,y+dy*.74-depth*.33,a,b]];
+      curve(c,x,y,ledge,null,'#bfd7dd',depth+1.25);
+      c.save(); c.translate(0,-.9);
+      curve(c,x,y,ledge,null,'#fbf8ec',depth);
+      c.translate(0,-.65);
+      curve(c,x+.7,y,[[x+dx*.3,y+dy*.3-depth*.37,x+dx*.58,y+dy*.58-depth*.32,x+dx*.8,y+dy*.8-.8]],
+        null,'#feffffbc',depth*.42);
       c.restore();
     }
   }
 
-  function atmos(c,t,night,fog,cold,reduced,painted=false) {
+  function snowCaps(c,visual,roof,part) {
+    if (visual.seasons.winter<.02) return;
+    c.save(); c.globalAlpha=visual.seasons.winter*(.86-.2*visual.night);
+    if (part==='back') {
+      snowEdge(c,roof?[[895,262],[916,269],[954,276],[991,283],[1031,288],[1072,294],[1106,295]]:
+        [[904,254],[927,241],[956,221],[988,203],[1014,184]],5.3);
+      if (roof) snowEdge(c,[[1111,295],[1125,274],[1140,254],[1152,236],[1166,214]],3.0);
+      else snowEdge(c,[[1018,184],[1054,205],[1097,231],[1138,254],[1147,263]],5.3);
+      snowEdge(c,[[675,251],[702,247],[728,248],[750,247],[778,246],[806,247]],3.7);
+    } else {
+      for (const [vertical,side,count] of [[false,-.027,6],[true,1.023,6],[false,1.028,6],[true,-.023,6]]) {
+        for (let i=0;i<count;i++) {
+          const u=(i+.075)/count, v=(i+.90)/count;
+          const points=vertical?[fieldPoint(side,u),fieldPoint(side,v)]:[fieldPoint(u,side),fieldPoint(v,side)];
+          snowEdge(c,points.map(([x,y])=>[x,y-1.8+noise(x+i)*2]),2.2+noise(i+52)*2);
+        }
+      }
+    }
+    c.restore();
+  }
+
+  function meteorPosition(star,t) {
+    const progress=star.still?.46:Math.min(1,Math.max(0,(t-star.at)/star.duration));
+    return [star.x+progress*380,star.y+progress*100];
+  }
+
+  function shootingStar(c,t,visual,reduced) {
+    const meteor=visual.meteor;
+    if (meteor) {
+      const [x,y]=meteorPosition(meteor,t), p=(t-meteor.at)/meteor.duration;
+      const span=145+Math.sin((reduced?.46:p)*Math.PI)*125;
+      c.save(); c.globalAlpha=(reduced?.85:easeMotion(p*7)*easeMotion((1-p)*5))*(.60+.40*visual.night);
+      const tail=c.createLinearGradient(x-span,y-span*.263,x,y);
+      tail.addColorStop(0,'#bbd1f500'); tail.addColorStop(.34,'#b9d2ef44');
+      tail.addColorStop(.78,'#f3dc9ba6'); tail.addColorStop(1,'#fff9e2');
+      curve(c,x-span,y-span*.263,[[x-span*.69,y-span*.175,x-30,y-13,x,y-1],
+        [x+3,y+1,x+1,y+3,x-2,y+3],[x-58,y-8,x-span*.69,y-span*.163,x-span,y-span*.263]],tail);
+      glow(c,x,y,25,'#ffe8a1',.78);
+      star(c,x,y,7.9,'#fff9e3');
+      for (let i=0;i<15;i++) {
+        const dist=10+i*11+noise(i+9)*13;
+        const dy=(noise(i+111)-.5)*(4+dist*.115);
+        const pulse=reduced?1:.55+.45*Math.sin(t*7+i*1.66);
+        oval(c,x-dist,y-dist*.263+dy,1.2+pulse*1.38,.78+pulse*.67,i%2?'#eadbaf':'#cedff5');
+      }
+      c.restore();
+    }
+    const wish=visual.wish;
+    if (!wish) return;
+    const age=t-wish.at, p=reduced?.36:age/1.65;
+    c.save(); c.globalAlpha=easeMotion(age*10)*easeMotion((1.65-age)*1.1);
+    glow(c,wish.x,wish.y,33+p*34,'#ffe7b1',.55);
+    oval(c,wish.x,wish.y,9+p*57,9+p*57,null,'#fff4d6c9',1.65);
+    oval(c,wish.x,wish.y,4+p*42,4+p*42,null,'#e8daa1ba',.92);
+    for (let i=0;i<11;i++) {
+      const a=i*TAU/11, r=13+p*(27+noise(i+98)*36);
+      star(c,wish.x+Math.cos(a)*r,wish.y+Math.sin(a)*r,2.3+noise(i+15)*2,'#fff0c5');
+    }
+    c.restore();
+  }
+
+  function atmos(c,t,night,cold,reduced,painted) {
     if (night > .01) {
       c.save(); c.globalAlpha=night;
       const dusk = c.createLinearGradient(0,0,0,H);
       dusk.addColorStop(0,painted?'#3a52756b':'#33456200');
       dusk.addColorStop(1,painted?'#27374f65':'#33456241');
       c.fillStyle=dusk; c.fillRect(0,0,W,H);
-      for(let i=0;!painted && i<36;i++) {
-        const x=255+noise(i*6)*955, y=22+noise(i*7+72)*164;
-        const alpha = .55 + (reduced ? 0 : .24*Math.sin(t*1.4+i));
-        c.globalAlpha=night*alpha; star(c,x,y,1.1+noise(i+7)*1.8,'#fff1cc');
-      }
-      for(let i=0;i<35;i++) {
-        const x=noise(i*6+11)*W+(reduced?0:Math.sin(t*.6+i)*18), y=295+noise(i*5+16)*405+(reduced?0:Math.cos(t*.9+i)*6);
-        c.globalAlpha=night*(.3+.4*(.5+.5*Math.sin(t*1.8+i)));
-        glow(c,x,y,9,'#f4e2a0',.55); oval(c,x,y,1.5+noise(i)*.7,1.4,'#fae8a2');
-      }
-      c.restore();
-    }
-    if(fog>.01) {
-      c.save(); c.globalAlpha=fog;
-      for(let i=0;i<5;i++) {
-        const x=105+i*230+(reduced?0:Math.sin(t*.17+i)*60), y=239+i%3*100;
-        const g=c.createRadialGradient(x,y,8,x,y,225);
-        g.addColorStop(0,'#e5e8df75'); g.addColorStop(1,'#e5e8df00');
-        oval(c,x,y,225,39,g);
+      for (let i=0;i<(painted?18:36);i++) {
+        const x=40+noise(i*6)*1190, y=45+noise(i*7+72)*105;
+        const twinkle=.61+(reduced?0:.21*Math.sin(t*.85+i));
+        c.globalAlpha=night*twinkle*(painted?.37:1);
+        if (i%6===0) star(c,x,y,1.65+noise(i+7)*1.8,'#fff1cc');
+        else oval(c,x,y,.7+noise(i+10),.72,'#e8eff7');
       }
       c.restore();
     }
@@ -2932,7 +3956,7 @@ const GardenArt = (() => {
         }
       });
       c.globalAlpha=cold*.13;
-      for(let i=0;i<200;i++) oval(c,noise(i*6+Math.floor(t*5)*19)*W,noise(i*7+17)*H,1.2,.45,i%2?'#e4dbea':'#272a40');
+      for(let i=0;i<200;i++) oval(c,noise(i*6+(reduced?0:Math.floor(t*5)*19))*W,noise(i*7+17)*H,1.2,.45,i%2?'#e4dbea':'#272a40');
       c.restore();
     }
   }
@@ -3186,30 +4210,7 @@ const GardenArt = (() => {
       c.fillStyle=`rgba(18,34,53,${visual.night*.38})`;
       c.fillRect(camera.x,camera.y,W/camera.zoom,H/camera.zoom);
     }
-    if (visual.dust>.02 && camera.x<1400 && right>-550) {
-      c.save(); c.globalAlpha=visual.dust*.23;
-      for (const [x,y,w] of [[-340,339,94],[347,255,95],[907,266,71]]) {
-        const beam=c.createLinearGradient(x-58,y-165,x+168,y+193);
-        beam.addColorStop(0,'#fff1a600');
-        beam.addColorStop(.43,'#fff5bc50');
-        beam.addColorStop(1,'#fff2b900');
-        path(c,[[x-w*.4,y-160],[x+w*.2,y-164],[x+245+w,y+272],[x+215-w*.6,y+260]],beam);
-      }
-      c.restore();
-    }
     if (camera.x<1900 && right>1280) creekLight(c,t,visual.night,reduced);
-    if (camera.x>0 || right<-650) return;
-    c.save(); c.globalAlpha=.46;
-    for (let i=0;i<11;i++) {
-      const phase=reduced?.28:(t*.12+i*.083)%1;
-      const x=-580+noise(i+2090)*371+phase*186;
-      const y=236+noise(i+1880)*270+phase*145;
-      c.save(); c.translate(x,y); c.rotate(phase*3+i);
-      c.globalAlpha*=Math.sin(phase*Math.PI);
-      oval(c,0,0,3.1,1.5,'#ffccd4');
-      c.restore();
-    }
-    c.restore();
   }
 
   const creekRipples=GardenWorld.creek.map((bank,index)=>{
@@ -3309,20 +4310,48 @@ const GardenArt = (() => {
     }
   }
 
-  function drawJimihen(c,dog,t,reduced) {
+  function stick(c,x,y,angle,scale=1) {
+    c.save(); c.translate(x,y); c.rotate(angle); c.scale(scale,scale);
+    curve(c,-11,2,[[-5,1,4,-2,13,-3]],null,'#775342',3.7);
+    curve(c,-10,1,[[-4,.4,4,-2.7,12,-3.7]],null,'#b28a5e',1.35);
+    path(c,[[2,-1],[4,-7],[7,-8]],null,'#825e43',2,false);
+    oval(c,12.6,-3.1,1.24,1.54,'#dfb981');
+    c.restore();
+  }
+
+  function fetchStick(c,dog,reduced) {
+    const game=dog.fetch;
+    if (!game || game.phase==='return' || game.phase==='finish') return;
+    const {from,target,age,phase}=game;
+    const flight=phase==='throw';
+    if (flight && age<.14) return;
+    const p=flight ? Math.min(1,(age-.14)/.59) : 1;
+    const x=from[0]+(target[0]-from[0])*p;
+    const y=from[1]+(target[1]-from[1])*p;
+    const bounce=flight?Math.sin(Math.PI*p)*73:12*Math.max(0,Math.sin(age*22))*easeMotion((.4-age)*2.5);
+    stick(c,x,y-(reduced?0:bounce),reduced?.18:p*6.3+age*2.2,.91);
+  }
+
+  function drawJimihen(c,dog,t,reduced,beat) {
     const {x,y,settled}=dog;
-    const happy=t-dog.petted<2.9;
-    const breath=reduced?0:Math.sin(t*2.25)*.55;
-    const step=settled||reduced?0:Math.sin(dog.age*17)*3;
-    const up=settled?0:4+Math.abs(step)*.65;
+    const fetch=dog.fetch;
+    const carrying=fetch?.phase==='return';
+    const excited=Boolean(fetch);
+    const happy=t-dog.petted<2.9 || fetch?.phase==='finish';
+    const sleeping=dog.sleeping && !happy && !excited;
+    const breath=reduced?0:Math.sin(t*(sleeping?1.8:2.25))*.65;
+    const step=settled||reduced?0:Math.sin(t*(excited?25:15))*3;
+    const hop=fetch?.phase==='finish' && !reduced ? 17*Math.sin(Math.PI*Math.min(1,fetch.age/.57)) : 0;
+    const up=(settled?0:4+Math.abs(step)*.65)+hop;
     const ink='#8d7157', cream='#f5e6ce';
     softShadow(c,x,y+2,46,10,.44,.08);
     c.save(); c.translate(x,y-up);
-    if (!settled && dog.arriving) c.scale(-1,1);
+    if (dog.facing===1) c.scale(-1,1);
+    if (sleeping) c.scale(1,.73);
     const coat=c.createLinearGradient(0,-35,0,7);
     coat.addColorStop(0,'#dca76f'); coat.addColorStop(.58,'#cc925d'); coat.addColorStop(1,'#e6b783');
     c.save(); c.translate(29,-11);
-    if (!reduced) c.rotate(Math.sin(t*(happy?13:settled?2.1:7))*(happy?.48:.12));
+    if (!reduced) c.rotate(Math.sin(t*(happy || excited?16:settled?2.1:7))*(happy || excited?.48:sleeping?.046:.12));
     curve(c,0,3,[[11,1,20,-7,16,-17],[13,-25,2,-25,-2,-16],[-6,-8,2,-6,5,-11],
       [9,-15,3,-17,4,-15],[10,-18,11,-3,0,-5]],coat,ink,1.2);
     curve(c,10,-22,[[4,-24,-2,-20,-2,-15],[-1,-13,2,-15,4,-18],[6,-20,8,-20,10,-22]],cream);
@@ -3333,9 +4362,12 @@ const GardenArt = (() => {
     curve(c,-28,-11,[[-19,-16,-18,-2,-6,0],[5,2,16,0,23,3],[12,8,-20,8,-28,0]],cream);
     curve(c,0,-20-breath,[[10,-22-breath,23,-18,28,-13]],null,'#edbc858b',2);
     oval(c,-23,3+step,12,4.25,cream,ink,1);
-    c.save(); c.translate(0,happy?-4:0);
-    curve(c,-44,-17,[[-46,-24,-43,-27,-41,-28],[-42,-37,-42,-42,-39,-42],
-      [-34,-41,-30,-36,-29,-33],[-26,-34,-23,-34,-20,-33],[-15,-36,-11,-41,-9,-39],
+    const ear=reduced || !sleeping ? 0 : Math.max(0,Math.sin(beat)) * 2.4;
+    c.save(); c.translate(0,happy?-4:sleeping?4:excited?-2:0);
+    if (ear) c.rotate(Math.sin(beat)*.027);
+    const lift=excited?4:ear;
+    curve(c,-44,-17,[[-46,-24,-43,-27,-41,-28],[-42,-37-lift,-42,-42-lift,-39,-42-lift],
+      [-34,-41-lift,-30,-36,-29,-33],[-26,-34,-23,-34,-20,-33],[-15,-36,-11,-41-lift,-9,-39-lift],
       [-7,-36,-8,-28,-9,-25],[-3,-20,-8,-10,-13,-7],[-23,-2,-41,-5,-44,-17]],coat,ink,1.3);
     curve(c,-38,-37,[[-35,-36,-33,-33,-34,-31],[-38,-31,-40,-33,-38,-37]],'#ebba9c');
     curve(c,-12,-34,[[-12,-30,-13,-29,-16,-29],[-18,-31,-15,-33,-12,-34]],'#ebba9c');
@@ -3344,21 +4376,87 @@ const GardenArt = (() => {
     oval(c,-35,-24,3.3,2,'#f1daba');
     oval(c,-20,-23,3.9,2,'#f1daba');
     for (const eye of [-35,-20]) {
-      if (settled) curve(c,eye-2.6,-20,[[eye-1,-18,eye+1,-18,eye+2.5,-20]],null,'#655445',1.25);
+      if (sleeping || happy) curve(c,eye-2.6,-20,[[eye-1,-18,eye+1,-18,eye+2.5,-20]],null,'#655445',1.25);
       else oval(c,eye,-20,1.45,1.75,'#655445');
     }
     oval(c,-43,-16,2.9,2.2,'#63534b');
     curve(c,-41,-13,[[-40,-10,-37,-11,-35,-13]],null,'#8c6b5b',.95);
+    if (carrying) stick(c,-45,-12,.17,.87);
     c.restore();
-    if (settled && !happy) {
-      const p=reduced?.45:(dog.age%8)/2.7;
-      if (p<1) {
-        c.globalAlpha=Math.sin(p*Math.PI)*.76;
-        const by=-47-p*14;
-        oval(c,-28,by,17,9,'#ffffed','#e2d7b8',.8);
-        oval(c,-35,by+11,2,1.5,'#ffffed');
-        c.font='italic 11px Georgia'; c.textAlign='center'; c.fillStyle='#7c8d78';
-        c.fillText('zZz',-27,by+3);
+    if (fetch?.phase==='finish') {
+      c.save(); c.scale(dog.facing===1?-1:1,1);
+      stick(c,-44,2+up,.05,.87);
+      c.restore();
+    }
+    c.restore();
+    if (sleeping) {
+      const p=reduced?.42:wrap(t*.25,1);
+      c.save(); c.globalAlpha=reduced?.91:.57+.40*Math.sin(p*Math.PI);
+      const by=y-42-p*15;
+      oval(c,x-15,by,25,12,'#fffae8','#c5b895',.91);
+      oval(c,x-28,by+13,2.2,1.6,'#ffffed');
+      c.font='italic 13px Georgia'; c.textAlign='center'; c.fillStyle='#677b68';
+      c.fillText('zZz ♪',x-15,by+4);
+      c.restore();
+    }
+  }
+
+
+  function drawSeasonDecor(c,item,t,visual,reduced) {
+    const [x,y]=item.point, age=t-visual.yardEffects[item.id];
+    const active=age>=0 && age<2.1, phase=active?age/2.1:1;
+    const bump=active && !reduced?Math.sin(age*15)*(1-phase):0;
+    softShadow(c,x+3,y+4,25,9,.33);
+    c.save(); c.translate(x,y);
+    if (item.id==='sakura-pinwheel') {
+      path(c,[[0,1],[-1,-56]],null,'#8f6a55',3.8,false);
+      path(c,[[-1,-1],[-2,-57]],null,'#d7b092',1.2,false);
+      for (let i=0;i<3;i++) leaf(c,-9+i*7,-5,8,2.5,(i-1)*.54,'#79906b');
+      c.save(); c.translate(-1,-55);
+      c.rotate(reduced?.14:t*.46+windTravel(t)*.68+(active?easeMotion(phase)*TAU*2:0));
+      for (let i=0;i<5;i++) {
+        c.rotate(TAU/5);
+        curve(c,0,2,[[1,-3,3,-12,9,-19],[15,-28,24,-24,22,-18],[27,-14,17,-4,11,-4],[7,-5,4,-1,0,2]],
+          watercolor(c,'#ffe2d7','#efaebf','#bd849b',5,-22,12,3),'#b68191',.88);
+        curve(c,1,1,[[6,-5,13,-15,20,-20]],null,'#fff2e0c2',.83);
+      }
+      oval(c,0,0,4.5,4.1,'#ead49d','#a97972',.8);
+      c.restore();
+    } else if (item.id==='sweet-potato-stove') {
+      if (active) glow(c,0,-10,40,'#ffcd87',.36*(1-phase));
+      rect(c,-17,-8,7,12,2,'#725750'); rect(c,10,-8,7,12,2,'#725750');
+      const clay=watercolor(c,'#bb9682','#916959','#724d46',0,-34,0,2);
+      rect(c,-22,-31,44,31,7,clay,'#634943',1.2);
+      rect(c,-11,-20,22,13,3,'#553b36','#e2aa7c',1.1);
+      oval(c,0,-11,7,2.8,active?'#ffcd87':'#b96a52');
+      path(c,[[-18,-29],[18,-29]],null,'#d1a38b',2,false);
+      rect(c,-23,-35,46,7,2,'#7c655a','#5f4e45',1.2);
+      for (let i=0;i<2;i++) {
+        oval(c,-8+i*16,-37,9.5,4.8,'#a97675','#6b4b54',.9,i?.3:-.2);
+        path(c,[[-13+i*16,-37],[-5+i*16,-39]],null,'#dba394',.8,false);
+      }
+      if (active) {
+        c.globalAlpha=Math.sin(phase*Math.PI)*.75;
+        curve(c,2,-44,[[0,-51,11,-53,8,-62],[6,-66,11,-68,14,-72]],null,'#fff1d4',1.5);
+      }
+    } else {
+      oval(c,0,-13,19,16,'#f6f7ec','#9aafba',1.15);
+      oval(c,-2,-35,14,13,'#fcf9ed','#a6b8bd',1.05);
+      oval(c,-6,-38,1.5,1.7,'#6f6462'); oval(c,2,-38,1.5,1.7,'#6f6462');
+      path(c,[[-2,-35],[-16,-31],[-1,-31]],'#de9a63','#9e7252',.67);
+      path(c,[[15,-16],[26,-28],[32,-30],[26,-28],[26,-34]],null,'#8d745f',1.05,false);
+      curve(c,-13,-25,[[-5,-22,6,-22,12,-28],[17,-24,14,-20,11,-19],[-1,-17,-10,-19,-13,-25]],'#b67d8d','#946171',.84);
+      curve(c,8,-21,[[13,-22,13,-17,17+bump*7,-13],[23+bump*6,-7,13+bump*4,-8,9,-12]],'#d69ca6','#98697b',.73);
+      oval(c,0,-12,1.7,1.8,'#9f8284');
+    }
+    if (active) {
+      const p=reduced?.42:phase;
+      c.globalAlpha=Math.sin(phase*Math.PI)*.86;
+      for (let i=0;i<7;i++) {
+        const a=-2.9+i*.45, r=12+p*(21+noise(i+16)*26);
+        const px=Math.cos(a)*r, py=-35+Math.sin(a)*r*.62;
+        if (item.id==='sakura-pinwheel') oval(c,px+12,py,2.9,1.8,i%2?'#ffe1e2':'#ecabc4',null,1,a);
+        else star(c,px,py,1.6+noise(i+9)*2,item.id==='mini-snowman'?'#f9fbff':'#f7d6a5');
       }
     }
     c.restore();
@@ -3369,9 +4467,11 @@ const GardenArt = (() => {
   function yardEffects(c,visual,s,t,reduced) {
     const origins={
       tea:[1165,464], chime:landscape.cottage.naturalWidth?yardFeatures.chime.bell:yardFeatures.chime.fallback,
-      amp:yardFeatures.amp.point, 'drum-rack':[393,451], jimihen:[944,407]
+      amp:yardFeatures.amp.point, 'drum-rack':[393,451],
+      jimihen:visual.jimihen?[visual.jimihen.x-14,visual.jimihen.y-34]:yardFeatures.jimihen.point
     };
     for (const [id,effect] of Object.entries(visual.yardEffects)) {
+      if (!yardEffectTimes[id]) continue;
       if (id==='jimihen' ? !visual.jimihen : !s.equipped.includes(id)) continue;
       const [x,y]=origins[id], age=t-effect;
       const p=age/yardEffectTimes[id], drift=reduced?.45:p;
@@ -3446,6 +4546,7 @@ const GardenArt = (() => {
     const colors = visual.colors;
     const camera=visual.camera, painted=landscapeReady();
     const right=camera.x+W/camera.zoom, bottom=camera.y+H/camera.zoom;
+    const weatherTime=reduced?0:t, winter=visual.seasons.winter>.5;
     visual.badgeColors=badgeColors(visual.dusk,visual.night);
     const homeVisible=camera.x<1350 && right>80 && camera.y<785 && bottom>230;
     const districts=Object.entries(GardenData.outings).filter(([_id,{resident:[x,y]}])=>
@@ -3473,6 +4574,12 @@ const GardenArt = (() => {
     tree(c,794,281,s.equipped.includes('tree') ? 1.14 : .72,s.equipped.includes('tree'),5);
     gravel(c); gardenTexture(c,t,colors,reduced);
     }
+    c.restore();
+    seasonWash(c,visual);
+    sunshine(c,weatherTime,visual);
+    fogBand(c,weatherTime,camera,visual.fog,0);
+    rainCurtain(c,weatherTime,visual.rain,reduced,winter,false);
+    c.save(); c.scale(camera.zoom,camera.zoom); c.translate(-camera.x,-camera.y);
     if (homeVisible) {
     const chimeAge=t-visual.yardEffects.chime;
     const rattle=chimeAge>=0 && chimeAge<1.8 ? 1-chimeAge/1.8 : 0;
@@ -3496,7 +4603,12 @@ const GardenArt = (() => {
       }
       glow(c,1038,366,36,'#ffda92',visual.night*.26);
     }
+    snowCaps(c,visual,landscape.cottage.naturalWidth,'back');
     farm(c,s,t,hover,effects,reduced,visual);
+    snowCaps(c,visual,landscape.cottage.naturalWidth,'field');
+    for (const item of seasonDecor) {
+      if (s.equipped.includes(item.id)) drawSeasonDecor(c,item,t,visual,reduced);
+    }
     workbench(c,1159,410);
     if(s.equipped.includes('tea')) table(c,...yardFeatures.tea.point);
     if (!walker.inBox && !walker.motion.boxDepth) box(c,1035,400,boxVisible(s));
@@ -3513,6 +4625,11 @@ const GardenArt = (() => {
       }
     }
     }
+    wetGround(c,weatherTime,visual.rain,reduced,winter,homeVisible,camera,landscape.cottage.naturalWidth);
+    c.restore();
+    fogBand(c,weatherTime,camera,visual.fog,1);
+    seasonalFall(c,weatherTime,visual,reduced,false);
+    c.save(); c.scale(camera.zoom,camera.zoom); c.translate(-camera.x,-camera.y);
     if (!reduced) drawStepDust(c,t,visual.stepDust);
     if (homeVisible && ensembleOnStage(visual)) {
       for (const sign of signs) drawDirectionSign(c,sign,visual);
@@ -3528,18 +4645,22 @@ const GardenArt = (() => {
         const walking=moving && visual.heldVisitor!==s.visitor;
         const together=visual.friendActivity?.visit===s.visitor;
         const gesture=visual.gesture?.visit===s.visitor ? t-visual.gesture.at : -1;
+        const attention=visual.companionMotion.get(s.visitor), dining=companionDining(visual,reduced,s.visitor,'yard');
         character(c,x,y,playerSize(y),t,{
-          id,walking,motion,direction,stride,reduced,gesture,together,attention:visual.companionMotion.get(s.visitor)
+          id,walking,motion,direction,stride,reduced,gesture,together,attention,dining
         });
-        const label=visitorLabel(s,visual,visitor);
-        if (label) badge(c,x,visitorBadgeY(y,id),label,visual.badgeColors);
+        const label=visitorLabel(s,visual,visitor), badgeY=visitorBadgeY(y,id)-(attention?.umbrella || 0)*70;
+        if (!companionComment(c,x,badgeY,t,visual.badgeColors,dining,attention,reduced) && label) {
+          badge(c,x,badgeY,label,visual.badgeColors);
+        }
       };
       const drawPlayer=()=>player(c,walker,s,t,visual,reduced);
       const feet=walker.position.y;
       const cast=visitor?[{y:feet,draw:drawPlayer},{y:visitor[1],draw:drawVisitor}]:[{y:feet,draw:drawPlayer}];
       if (homeVisible && visual.jimihen) {
         const dog=visual.jimihen;
-        cast.push({y:dog.y,draw:()=>drawJimihen(c,dog,t,reduced)});
+        fetchStick(c,dog,reduced);
+        cast.push({y:dog.y,draw:()=>drawJimihen(c,dog,t,reduced,walker.motion.beat)});
       }
       for (const sign of signs) cast.push({y:sign.point[1],draw:()=>drawDirectionSign(c,sign,visual)});
       for (const [id,place] of districts) {
@@ -3576,20 +4697,26 @@ const GardenArt = (() => {
     if(homeVisible && s.lightUntil>s.time) glow(c,689,476,199,'#ffdb82',.17);
     if (homeVisible) yardEffects(c,visual,s,t,reduced);
     if (visual.gardenDaylight) butterflies(c,s,t,camera,reduced);
-    if (homeVisible) gardenDrift(c,t,visual.dust,s.equipped.includes('tree') && s.weather!=='rain',reduced);
+    if (homeVisible) gardenDrift(c,t,visual.dust,s.equipped.includes('tree') && s.season==='spring' && s.weather!=='rain',reduced);
     for (const [id,place] of districts) {
       c.save(); c.translate(place.destination[0]-640,place.destination[1]-630);
-      gardenDrift(c,t,visual.dust,id==='flowers' && s.weather!=='rain',reduced);
+      gardenDrift(c,t,visual.dust,id==='flowers' && s.season==='spring' && s.weather!=='rain',reduced);
       c.restore();
     }
+    summerLights(c,weatherTime,visual,reduced);
     c.restore();
     if(!painted) c.drawImage(paper,0,0);
-    weather(c,t,visual.rain,reduced);
     const encore=s.map==='yard'?visual.encore:null;
     const warmth=encore ? easeMotion(encore.elapsed/3.3) * easeMotion((GardenData.midnightEncore.duration-encore.elapsed)/2) : 0;
     const cold=s.map==='yard'?visual.cold:0;
     const fog=encore ? Math.max(visual.fog,.30*easeMotion(encore.elapsed/.75))*(1-warmth) : visual.fog;
-    atmos(c,t,visual.night,fog,cold*(1-warmth),reduced,painted);
+    atmos(c,t,visual.night,cold*(1-warmth),reduced,painted);
+    humidity(c,weatherTime,visual.rain,fog,reduced);
+    fogBand(c,weatherTime,camera,Math.max(fog,visual.rain*.26),2);
+    windRibbons(c,weatherTime,visual,reduced);
+    rainCurtain(c,weatherTime,visual.rain,reduced,winter,true);
+    seasonalFall(c,weatherTime,visual,reduced,true);
+    shootingStar(c,t,visual,reduced);
     if (encore) drawEncoreGlow(c,encore.elapsed,warmth,reduced);
     if (visual.anomaly) {
       c.save(); c.scale(camera.zoom,camera.zoom); c.translate(-camera.x,-camera.y);
@@ -3610,12 +4737,15 @@ const GardenArt = (() => {
           near(fallback,20,23) || near(fallbackPot,17,19)) return 'chime';
     }
     const dog=visual.jimihen;
-    if (dog?.settled && near([dog.x-3,dog.y-15],48,29)) return 'jimihen';
+    if (dog?.settled && near([dog.x-3,dog.y-15],51,35)) return 'jimihen';
+    for (const {id,point:[px,py]} of seasonDecor) {
+      if (equipped(id) && near([px,py-(id==='sakura-pinwheel'?32:22)],34,id==='sakura-pinwheel'?42:30)) return id;
+    }
     if (x>=890 && x<=1118 && y>=503 && y<=599 && c.isPointInPath(pondWater,x,y)) return 'pond';
     return null;
   }
 
-  return { W,H,theme,mix,cropArt,makePaper,draw,plotAt,plotCenter,visitorAt,visitorPosition,worldHit,yardHit,playerSize,sprite,character,outfitNames,companionAtlas,landscapeReady,updateActors,badgeBounds,ensemblePlayerPosition };
+  return { W,H,theme,mix,cropArt,makePaper,draw,plotAt,plotCenter,visitorAt,visitorPosition,worldHit,yardHit,playerSize,sprite,character,outfitNames,companionAtlas,landscapeReady,updateActors,badgeBounds,ensemblePlayerPosition,meteorPosition,visitRoute,alongVisit };
 })();
 
 (() => {
@@ -3630,6 +4760,8 @@ const GardenArt = (() => {
     moon: '<path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/><path d="M17 3v4m-2-2h4M21 7v3m-1.5-1.5h3"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m-14 0 1.5-1.5m11-11L19 5"/>',
     sunset: '<path d="M3 17h18M5 21h14M7 17a5 5 0 0 1 10 0M12 3v4M5 8l2 2m12-2-2 2"/>',
+    leaf: '<path d="M20 4c-11-1-17 5-16 11 1 5 7 6 11 3 4-3 5-8 5-14ZM3 22c3-6 6-9 12-13"/>',
+    snow: '<path d="M12 2v20M3.4 7l17.2 10M3.4 17 20.6 7M9 4l3 3 3-3m-6 16 3-3 3 3M4 10l4-1-1-4m10 14-1-4 4-1M4 14l4 1-1 4m10-14-1 4 4 1"/>',
     breeze: '<path d="M2 8h12a3 3 0 1 0-3-3M2 12h17a2.5 2.5 0 1 0-2.5-2.5M2 16h12a3 3 0 1 1-3 3"/>',
     rain: '<path d="M5 15a4 4 0 0 1 0-8 6 6 0 0 1 11-1 4.5 4.5 0 0 1 2.5 9H5Zm3 2-1 3m5-3-1 4m5-4-1 3"/>',
     fog: '<path d="M4 12a3 3 0 0 1 2-5 6 6 0 0 1 11-1 4 4 0 0 1 3 6M2 15h20M5 19h14"/>',
@@ -3672,6 +4804,7 @@ const GardenArt = (() => {
   const mealReceipt=document.createElement('div');
   mealReceipt.className='meal-receipt';
   mealReceipt.hidden=true;
+  mealReceipt.setAttribute('role','status');
   $('scene').append(mealReceipt);
   const paper = GardenArt.makePaper();
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -3689,6 +4822,7 @@ const GardenArt = (() => {
     dialogBackdrop.append(dialog);
   }
   const garden = $('garden');
+  const starTarget=$('wish-star'), petActions=$('pet-actions');
   const journal = $('garden-journal');
   const journalToggle = $('outing-journal');
   const journalClose = $('journal-close');
@@ -3761,6 +4895,8 @@ const GardenArt = (() => {
     camera, colors:{ ...GardenArt.theme[simulation.keyPeriod()] }, night:Number(simulation.keyPeriod()==='night'),
     dusk:Number(simulation.keyPeriod()==='dusk'), rain:Number(simulation.state.weather==='rain'),
     fog:Number(simulation.state.weather==='fog'), cold:coldStrength(), dust:Number(hasSunDust()), anomalyOpacity:0,
+    seasons:Object.fromEntries(D.seasons.map(({id})=>[id,Number(id===simulation.state.season)])),
+    sun:Object.fromEntries(D.periods.map(({id})=>[id,Number(id===simulation.keyPeriod())])),
     time:0, ensembleExit:-Infinity, stepDust:[], companionMotion:new Map(), landmarkBadges:new Map(), yardEffects:{}
   };
   for (const place of Object.values(D.outings)) {
@@ -3786,7 +4922,7 @@ const GardenArt = (() => {
   }
 
   function hasSunDust() {
-    return simulation.state.weather==='clear' && ['morning','afternoon'].includes(simulation.keyPeriod());
+    return simulation.state.weather==='clear' && simulation.keyPeriod()!=='night';
   }
 
   function initials() {
@@ -3869,7 +5005,7 @@ const GardenArt = (() => {
   }
 
   function updateWhisper(now) {
-    if (simulation.outing || visual.friendActivity) return;
+    if (simulation.outing || visual.friendActivity || visual.sharedMeal) return;
     const {track,mood}=simulation.state;
     const active=mood>=65 && simulation.isCold() && track!=='folk' && track!=='rock' && !dialog.hasAttribute('open');
     if (!active) {
@@ -3899,14 +5035,16 @@ const GardenArt = (() => {
       playFriendGesture(visitorText.character);
       showModal('visitor');
     } else if(change.flash?.type === 'meal') {
-      const { recipe, indices }=change.flash;
+      const { recipe, indices, share }=change.flash;
       const food=D.recipeById[recipe];
       leaveBox();
+      walker.cancel();
       visual.meal=recipe;
-      walker.act('meal',mealActionTime);
-      setText(mealReceipt,`${food.meal.verb}了一份${food.name}`);
+      visual.sharedMeal=share ? {...share,food,age:0,facing:-walker.position.facing} : null;
+      walker.act('meal',food.meal.duration);
+      setText(mealReceipt,share?`${D.visitors[share.id].name} · ${share.reaction}`:`${food.meal.verb}了一份${food.name}`);
       mealReceipt.hidden=false;
-      visual.mealReceiptUntil=visualTime+2.8;
+      visual.mealReceiptUntil=visualTime+(share?4.5:food.meal.duration+.65);
       if (indices.length) fieldEffects.push({ type:'water', indices, at:visualTime, size:simulation.state.size });
     } else if(change.flash) fieldEffects.push({ ...change.flash, at: visualTime, size: simulation.state.size });
     syncEnsemble();
@@ -3934,7 +5072,8 @@ const GardenArt = (() => {
     const {natureAudio,weather}=simulation.state;
     const {x,y}=walker.position;
     const [listenerX,listenerY]=mapPreview ? [camera.x+GardenArt.W/(2*camera.zoom),camera.y+GardenArt.H/(2*camera.zoom)] : [x,y];
-    GardenAudio.setNature(natureAudio,weather,simulation.keyPeriod()==='night',nearbyWater(listenerX,listenerY));
+    const period=simulation.keyPeriod();
+    GardenAudio.setNature(natureAudio,weather,period==='night',nearbyWater(listenerX,listenerY),simulation.state.season,period==='dusk');
   }
 
   function ensembleTimers() {
@@ -3987,6 +5126,12 @@ const GardenArt = (() => {
     const weather=D.weathers.find(item=>item.id===s.weather);
     setText($('period'),period.name); updateIcon($('time-icon'),period.icon);
     setText($('weather'),weather.name); updateIcon($('weather-icon'),weather.icon);
+    if (garden.dataset.season!==s.season) {
+      const season=D.seasons.find(item=>item.id===s.season);
+      setText($('season'),season.name); updateIcon($('season-icon'),season.icon);
+      garden.dataset.season=s.season;
+      document.body.dataset.season=s.season;
+    }
     if (garden.dataset.period!==period.id) {
       garden.dataset.period=period.id;
       document.body.dataset.period=period.id;
@@ -4082,7 +5227,8 @@ const GardenArt = (() => {
 
   function updateOptions() {
     const s=simulation.state;
-    [['time','period',s.period,[{id:'auto',name:'自动循环'},...D.periods]],['weather','weather',s.weather,D.weathers]].forEach(([key,action,current,list]) => {
+    [['time','period',s.period,[{id:'auto',name:'自动循环'},...D.periods]],['weather','weather',s.weather,D.weathers],
+      ['season','season',s.seasonAuto?'auto':s.season,[{id:'auto',name:'自动四季 · 每两个游戏日'},...D.seasons]]].forEach(([key,action,current,list]) => {
       const el=$(`${key}-options`);
       if(el.dataset.current===current) return;
       el.dataset.current=current;
@@ -4147,6 +5293,22 @@ const GardenArt = (() => {
   function playFriendGesture(id,audible=false) {
     visual.gesture={ id, at:visualTime, visit:simulation.state.visitor };
     if (audible) GardenAudio.play({ nijika:'wave', ryo:'bass', kita:'shutter' }[id]);
+  }
+
+  function heartsText(id) {
+    const hearts=simulation.hearts(id);
+    return `<span class="friend-bond" role="img" aria-label="羁绊 ${hearts} 心，共 5 心"><span aria-hidden="true">${'♥'.repeat(hearts)}<span class="heart-empty">${'♡'.repeat(5-hearts)}</span></span></span>`;
+  }
+
+  const talkedTopics=new Set();
+
+  function shareChoices(id,visit) {
+    const foods=D.recipes.filter(recipe=>simulation.canShareMeal(recipe,id,visit));
+    if (!foods.length) return '';
+    return `<section class="share-choices" aria-label="请她一起尝尝">
+      <h3>请她一起尝尝 <small>分享一份</small></h3>
+      <div class="actions">${foods.map(recipe=>button(recipe.name,'friend-share',recipe.id)).join('')}</div>
+    </section>`;
   }
 
   function showVisitorResponse(text) {
@@ -4281,6 +5443,7 @@ const GardenArt = (() => {
     if (kind!=='import-confirm') pendingImport=null;
     outingNotice='';
     modal=kind;
+    talkedTopics.clear();
     renderModal();
     if (!dialog.hasAttribute('open')) {
       if (nativeDialog) dialog.showModal();
@@ -4624,9 +5787,11 @@ const GardenArt = (() => {
       const gifts=D.recipes.filter(recipe=>recipe.gift===visitorText.character && s.crafts[recipe.id] && simulation.canGift(recipe));
       html=head(who.full)+`<div class="visitor-letter" style="--guest-paper:${who.paper}">
         <button class="visitor-portrait" type="button" data-do="friend-gesture" data-id="${visitorText.character}" aria-label="${who.gesture}">${friendIcon(visitorText.character)}</button>
-        <div><p class="event-description">${escapeText(visitorText.text)}</p>
+        <div>${heartsText(visitorText.character)}<p class="event-description">${escapeText(visitorText.text)}</p>
+        <p class="friend-context">${escapeText(visitorText.context || simulation.companionContext(visitorText.character))}</p>
         <p class="visitor-response" id="visitor-response" role="status"${visitorResponse?'':' hidden'}>${escapeText(visitorResponse)}</p></div></div>`;
       html+=`<div class="visit-topics" aria-label="聊天话题">${who.topics.map(([label],i)=>button(label,'friend-topic',i)).join('')}</div>
+        ${shareChoices(visitorText.character,visitorText.visit)}
         <div class="event-choices">
           ${button(who.together.label,'friend-together',visitorText.character,{className:'primary'})}
           ${gifts.map(recipe=>button(`赠送${recipe.name}`,'craft-gift',recipe.id)).join('')}
@@ -4636,7 +5801,7 @@ const GardenArt = (() => {
       html=head('邀请伙伴来串门');
       if (!ensembleOnStage(visual) && simulation.canInviteVisitor()) {
         html+=`<div class="visit-invites">${Object.entries(D.visitors).map(([id,who])=>
-          `<button class="button visit-card" type="button" data-do="visit-invite" data-id="${id}" style="--guest-paper:${who.paper}">${friendIcon(id)}<span>${who.name}</span></button>`).join('')}</div>`;
+          `<button class="button visit-card" type="button" data-do="visit-invite" data-id="${id}" style="--guest-paper:${who.paper}">${friendIcon(id)}<span>${who.name}</span>${heartsText(id)}</button>`).join('')}</div>`;
       } else html+='<p class="empty-text">等小院空下来，再邀请伙伴吧。</p>';
     } else if(modal==='outing-rhythm') {
       const active=rhythm && !rhythm.done;
@@ -4651,9 +5816,11 @@ const GardenArt = (() => {
     } else if(modal==='outing-talk' && simulation.outing) {
       const place=simulation.outing, who=D.visitors[place.friend];
       html=head(who.full)+`<div class="visitor-letter" style="--guest-paper:${who.paper}">${friendIcon(place.friend)}
-        <div><p class="event-description">${place.greeting}</p>
+        <div>${heartsText(place.friend)}<p class="event-description">${place.greeting}</p>
+        <p class="friend-context">${escapeText(simulation.companionContext(place.friend))}</p>
         <p class="visitor-response" id="visitor-response" role="status"${visitorResponse?'':' hidden'}>${escapeText(visitorResponse)}</p></div>
         </div><div class="visit-topics" aria-label="聊天话题">${who.topics.map(([label],i)=>button(label,'friend-topic',i)).join('')}</div>
+        ${shareChoices(place.friend,null)}
         <div class="event-choices">${button(who.together.label,'outing-together','',{className:'primary'})}${button('继续散步','close')}</div>`;
       if (place.friend==='nijika') html+=notice+practiceOrderBoard();
       if (place.friend==='ryo') html+=`<div class="actions">${button('前往桥边唱片铺','visit-records')}</div>`;
@@ -4789,6 +5956,7 @@ const GardenArt = (() => {
         closeModal();
         const friend=D.visitors[map.friend];
         const cue={nijika:'wave',ryo:'bass',kita:'shutter'}[map.friend];
+        simulation.addBond(map.friend,2);
         playOutingMoment('together',friend.together.pose,cue,friend.together.line);
         break;
       }
@@ -4834,6 +6002,10 @@ const GardenArt = (() => {
         break;
       case 'period': el.closest('details').open=false; simulation.setPeriod(id); $('time-menu').querySelector('summary').focus({preventScroll:true}); break;
       case 'weather': el.closest('details').open=false; simulation.setWeather(id); $('weather-menu').querySelector('summary').focus({preventScroll:true}); break;
+      case 'season': el.closest('details').open=false; simulation.setSeason(id); $('season-menu').querySelector('summary').focus({preventScroll:true}); break;
+      case 'pet-jimihen': playWithDog(false); break;
+      case 'fetch-jimihen': playWithDog(true); break;
+      case 'wish-star': wishStar(); break;
       case 'inventory': showModal('inventory'); break;
       case 'settings': showModal('settings'); break;
       case 'save': simulation.save(); closeModal(); renderStatus(); message(simulation.storageAvailable?'存档已保存。':'这个浏览器目前无法写入存档。',!simulation.storageAvailable); break;
@@ -4845,8 +6017,9 @@ const GardenArt = (() => {
       case 'reset':
         closeModal();
         journalQueue.length=0; hideJournalBanner(); fieldEffects=[];
-        delete visual.meal; delete visual.gesture; delete visual.friendActivity; delete visual.outingMotion; delete visual.encore; mealReceipt.hidden=true;
+        delete visual.meal; delete visual.sharedMeal; delete visual.gesture; delete visual.friendActivity; delete visual.outingMotion; delete visual.encore; mealReceipt.hidden=true;
         visual.yardEffects={}; delete visual.pondFeed; delete visual.jimihen; nextJimihen=simulation.between(26,42);
+        delete visual.meteor; delete visual.wish; delete visual.nextMeteor; hidePetActions();
         mapPreview=null;
         savePostcards([]);
         simulation.reset(); walker.reset(); GardenAudio.setMuted(false);
@@ -4878,12 +6051,21 @@ const GardenArt = (() => {
         }
         break;
       case 'friend-topic': {
-        const who=modal==='visitor' ? D.visitors[visitorText?.character] :
-          modal==='outing-talk' ? D.visitors[simulation.outing?.friend] : null;
-        const topic=who && who.topics[Number(id)];
-        if (topic) showVisitorResponse(topic[1]);
+        const visit=modal==='visitor' ? visitorText?.visit : null;
+        const place=modal==='outing-talk' ? simulation.outing : null;
+        const friend=visit?.id || place?.friend;
+        const topic=friend && D.visitors[friend].topics[Number(id)];
+        if (!topic || (visit && !simulation.canTalk(visit)) || (place && isResidentAway(simulation.state,visual,friend))) break;
+        if (!talkedTopics.has(id)) {
+          talkedTopics.add(id);
+          simulation.addBond(friend,1);
+          simulation.save();
+          renderModal();
+        }
+        showVisitorResponse(simulation.hearts(friend)>=3 && topic[2] ? topic[2] : topic[1]);
         break;
       }
+      case 'friend-share': beginSharedMeal(recipe); break;
       case 'friend-together': beginFriendActivity(id); break;
       case 'nature-audio':
         simulation.state.natureAudio=!simulation.state.natureAudio;
@@ -4937,6 +6119,7 @@ const GardenArt = (() => {
 
   document.addEventListener('click',event=>{
     const active=event.target.closest('button');
+    if (!petActions.hidden && !petActions.contains(event.target) && event.target!==canvas) hidePetActions();
     const audioButton=active?.id==='sound' || active?.id==='scene-sound';
     if(event.isTrusted && !audioButton) GardenAudio.wake();
     const openMenus=document.querySelectorAll('.scene-menu[open]');
@@ -5049,7 +6232,7 @@ const GardenArt = (() => {
     }
     visual.meal='tea';
     visual.outingMotion={area:simulation.state.map,kind:'tea',at:visualTime};
-    walker.act('meal',mealActionTime);
+    walker.act('meal',D.recipeById.tea.meal.duration);
     setText(controlsHint,'喝过花茶，波奇安静地坐了一会儿。');
   }
 
@@ -5281,6 +6464,7 @@ const GardenArt = (() => {
     if (window.matchMedia('(max-width: 920px)').matches) $('scene').scrollIntoView({block:'nearest'});
     approachVisitor(visit,position,()=>{
       walker.position.facing=walker.position.x<position[0]?1:-1;
+      simulation.addBond(id,2);
       walker.act(pose,companionActionTime);
       playFriendGesture(id,true);
       visual.friendActivity={visit,pose};
@@ -5288,6 +6472,34 @@ const GardenArt = (() => {
       setText(controlsHint,line);
       message(line);
     },{separation:pose==='guitar'?115:85});
+  }
+
+  function beginSharedMeal(recipe) {
+    const visit=modal==='visitor' ? visitorText?.visit : null;
+    const place=modal==='outing-talk' ? simulation.outing : null;
+    const id=visit?.id || place?.friend;
+    if (!id || !simulation.canShareMeal(recipe,id,visit) || ensembleOnStage(visual) || walker.pose==='meal') return;
+    const position=visit ? GardenArt.visitorPosition(simulation.state) : place.resident;
+    if (!position) return;
+    const [x,y]=position;
+    const share=()=>{
+      walker.position.facing=walker.position.x<x?1:-1;
+      if (ensembleOnStage(visual) || !simulation.shareMeal(recipe,id,visit || null)) {
+        message('她已经离开了，料理先留在背包里。');
+      }
+    };
+    mapPreview=null;
+    keyboardMode=false; hover=-1;
+    closeModal();
+    if (window.matchMedia('(max-width: 920px)').matches) $('scene').scrollIntoView({block:'nearest'});
+    if (visit) {
+      approachVisitor(visit,position,share,{separation:110});
+    } else {
+      const side=walker.position.x<x?-1:1;
+      const point=GardenPaths.ground(x+side*110*GardenArt.playerSize(y),y+8);
+      walker.go(...point,share);
+      if (walker.goal?.arrive===share) message(`波奇正在走向${D.visitors[id].name}。`);
+    }
   }
 
   function investigateAnomaly() {
@@ -5313,6 +6525,21 @@ const GardenArt = (() => {
       message(cues[id][1]);
       return;
     }
+    const decor=D.decor.find(item=>item.id===id && item.season);
+    if (decor && s.equipped.includes(id)) {
+      visual.yardEffects[id]=visualTime;
+      GardenAudio.play(decor.cue);
+      message(decor.line);
+      return;
+    }
+    if (id==='jimihen') {
+      if (!visual.jimihen.fetch && !visual.jimihen.petting) {
+        petActions.hidden=false;
+        updatePetActions();
+        petActions.firstElementChild.focus({preventScroll:true});
+      }
+      return;
+    }
     leaveBox();
     if (id==='tea') {
       walker.go(...yardFeatures.tea.seat,()=>{
@@ -5320,17 +6547,6 @@ const GardenArt = (() => {
         walker.position.facing=-1;
         walker.act('yard-tea',4);
         visual.yardEffects.tea=visualTime;
-      },{run});
-    } else if (id==='jimihen') {
-      const dog=visual.jimihen;
-      message('吉米亨正在打盹，波奇轻轻走到它身边。');
-      walker.go(...yardFeatures.jimihen.approach,()=>{
-        if (visual.jimihen!==dog || !dog.settled) return;
-        dog.petted=visualTime;
-        visual.yardEffects.jimihen=visualTime;
-        walker.position.facing=1;
-        walker.act('yard-pet',2.4);
-        simulation.petJimihen();
       },{run});
     } else {
       const targetX=Math.max(924,Math.min(1080,x)), targetY=Math.max(532,Math.min(569,y));
@@ -5348,6 +6564,16 @@ const GardenArt = (() => {
 
   function canvasAction(x,y,index,run) {
     const s=simulation.state;
+    const meteor=visual.meteor;
+    if (meteor) {
+      const [sx,sy]=GardenArt.meteorPosition(meteor,visualTime);
+      const dx=(x-camera.x)*camera.zoom-sx, dy=(y-camera.y)*camera.zoom-sy;
+      if (dx>=-156 && dx<=36 && Math.abs(dy-Math.min(0,dx)*.263)<38) {
+        wishStar();
+        return;
+      }
+    }
+    hidePetActions();
     const anomaly=simulation.activeAnomaly();
     if (anomaly && Math.hypot(x-anomaly.point[0],y-anomaly.point[1])<=48) {
       investigateAnomaly();
@@ -5381,8 +6607,8 @@ const GardenArt = (() => {
       else walker.go(1033,424,()=>simulation.toggleBox(),{run});
       return;
     }
-    const yardAction=index<0 && GardenArt.yardHit(ctx,s,visual,x,y);
-    if (yardAction) {
+    const yardAction=GardenArt.yardHit(ctx,s,visual,x,y);
+    if (yardAction && (index<0 || yardAction==='jimihen')) {
       interactWithYard(yardAction,x,y,run);
       return;
     }
@@ -5400,13 +6626,14 @@ const GardenArt = (() => {
   }
 
   canvas.addEventListener('pointerdown',event=>{
-    if(event.button!==0 || pointer || dialog.hasAttribute('open')) return;
+    if(event.button!==0 || pointer || visual.sharedMeal || dialog.hasAttribute('open')) return;
     keyboardMode=false;
     if (event.pointerType==='touch') badgePointer=null;
     const [x,y]=coordinates(event);
     const state=simulation.state;
     const index=GardenArt.plotAt(x,y,state.size);
-    const start=simulation.outing||GardenArt.visitorAt(ctx,state,visual,x,y,index)?-1:index;
+    const start=simulation.outing || GardenArt.visitorAt(ctx,state,visual,x,y,index) ||
+      index>=0 && GardenArt.yardHit(ctx,state,visual,x,y)==='jimihen' ? -1 : index;
     pointer={id:event.pointerId,x,y,lastX:x,lastY:y,start,drag:false,queued:false,seen:new Set(),run:event.shiftKey};
     if (typeof canvas.setPointerCapture==='function') {
       try { canvas.setPointerCapture(event.pointerId); }
@@ -5481,7 +6708,8 @@ const GardenArt = (() => {
   });
 
   function updateVisual(dt) {
-    const target = GardenArt.theme[simulation.keyPeriod()];
+    const period=simulation.keyPeriod();
+    const target = GardenArt.theme[period];
     const weight=reducedMotion.matches ? 1 : 1-Math.exp(-dt*3.5);
     // Interpolate from a fixed palette at the start of each transition to avoid quantization drift.
     if(visual.target!==target) { visual.from={...visual.colors}; visual.target=target; visual.progress=0; }
@@ -5490,44 +6718,230 @@ const GardenArt = (() => {
     Object.keys(target).forEach(key=>{visual.colors[key]=GardenArt.mix(visual.from[key],target[key],phase);});
     const targets={night:simulation.keyPeriod()==='night',dusk:simulation.keyPeriod()==='dusk',rain:simulation.state.weather==='rain',fog:simulation.state.weather==='fog',cold:coldStrength(),dust:hasSunDust()};
     Object.entries(targets).forEach(([key,on])=>{visual[key]+=(Number(on)-visual[key])*weight;});
+    for (const {id} of D.seasons) visual.seasons[id]+=(Number(simulation.state.season===id)-visual.seasons[id])*weight;
+    for (const {id} of D.periods) visual.sun[id]+=(Number(period===id)-visual.sun[id])*weight;
     const anomaly=simulation.activeAnomaly();
     if (visual.anomaly!==anomaly) visual.anomalyOpacity=0;
     visual.anomaly=anomaly;
     if (anomaly) visual.anomalyOpacity=reducedMotion.matches?1:Math.min(1,visual.anomalyOpacity+dt*2.8);
   }
 
+  function updateNightSky(dt) {
+    const blocked=dialog.hasAttribute('open');
+    if (visual.wish && visualTime-visual.wish.at>1.65) delete visual.wish;
+    if (simulation.keyPeriod()!=='night') {
+      delete visual.nextMeteor;
+      delete visual.meteor;
+    } else if (visual.nextMeteor===undefined) {
+      visual.nextMeteor=visualTime+simulation.between(4,7);
+    } else if (blocked) {
+      visual.nextMeteor+=dt;
+      if (visual.meteor) visual.meteor.at+=dt;
+    } else if (visualTime>=visual.nextMeteor) {
+      visual.meteor={
+        at:visualTime, duration:reducedMotion.matches?4.8:3.05, still:reducedMotion.matches,
+        x:simulation.between(300,752), y:simulation.between(91,133)
+      };
+      visual.nextMeteor=visualTime+simulation.between(18,32);
+    } else if (visual.meteor && visualTime-visual.meteor.at>=visual.meteor.duration) {
+      delete visual.meteor;
+    }
+    const visible=Boolean(visual.meteor && !blocked);
+    if (visible) {
+      const [x,y]=GardenArt.meteorPosition(visual.meteor,visualTime);
+      starTarget.style.left=`${(x-28)/GardenArt.W*100}%`;
+      starTarget.style.top=`${(y-7)/GardenArt.H*100}%`;
+    } else if (!starTarget.hidden && document.activeElement===starTarget && !blocked) {
+      canvas.focus({preventScroll:true});
+    }
+    if (starTarget.hidden===visible) starTarget.hidden=!visible;
+  }
+
+  function wishStar() {
+    if (!visual.meteor || simulation.keyPeriod()!=='night') return;
+    const [x,y]=GardenArt.meteorPosition(visual.meteor,visualTime);
+    visual.wish={x,y,at:visualTime};
+    delete visual.meteor;
+    if (document.activeElement===starTarget) canvas.focus({preventScroll:true});
+    starTarget.hidden=true;
+    simulation.wishOnStar();
+  }
+
+  function hidePetActions(refocus=false) {
+    if (petActions.hidden) return;
+    if (refocus && petActions.contains(document.activeElement)) canvas.focus({preventScroll:true});
+    petActions.hidden=true;
+  }
+
+  function updatePetActions() {
+    if (petActions.hidden) return;
+    const dog=visual.jimihen;
+    if (!dog?.settled || dog.fetch || dog.petting || dialog.hasAttribute('open') || mapPreview) {
+      hidePetActions(!dialog.hasAttribute('open'));
+      return;
+    }
+    const x=(dog.x-camera.x)*camera.zoom/GardenArt.W;
+    const y=(dog.y-57-camera.y)*camera.zoom/GardenArt.H;
+    if (x<.02 || x>.98 || y<.04 || y>1) {
+      hidePetActions(true);
+      return;
+    }
+    petActions.style.left=`${Math.max(19,Math.min(81,x*100))}%`;
+    petActions.style.top=`${y*100}%`;
+  }
+
+  petActions.addEventListener('keydown',event=>{
+    if (event.key!=='Escape') return;
+    event.stopPropagation();
+    hidePetActions(true);
+  });
+
+  function fetchLawn(p,dog) {
+    const grass=[[294,565],[387,606],[564,635],[749,633],[909,659],[1129,636],[1182,560],[943,464],[882,438]];
+    const visible=grass.filter(([x,y])=>x>camera.x+55 && x<camera.x+GardenArt.W/camera.zoom-55 &&
+      y>camera.y+80 && y<camera.y+GardenArt.H/camera.zoom-45 &&
+      Math.hypot(x-p.x,y-p.y)>98 && Math.hypot(x-dog.x,y-dog.y)>64);
+    const points=visible.length?visible:grass;
+    return points.reduce((best,[x,y])=>
+      Math.hypot(x-p.x,y-p.y)<Math.hypot(best[0]-p.x,best[1]-p.y)?[x,y]:best,points[0]);
+  }
+
+  function petPoint(dog,distance) {
+    const {x,y}=walker.position;
+    const side=x<dog.x?-1:1;
+    return GardenPaths.ground(dog.x+side*distance,dog.y+3);
+  }
+
+  function playWithDog(fetch) {
+    const dog=visual.jimihen;
+    if (!dog?.settled || dog.fetch || dog.petting || simulation.state.map!=='yard') return;
+    hidePetActions(true);
+    leaveBox();
+    dog.sleeping=false;
+    dog.walk=null;
+    if (fetch) {
+      const p=walker.position, target=fetchLawn(p,dog);
+      walker.cancel();
+      p.facing=target[0]>=p.x?1:-1;
+      walker.act('yard-throw',.81);
+      dog.fetch={phase:'throw',age:0,from:[p.x+p.facing*49,p.y-67],target};
+      dog.facing=target[0]>=dog.x?1:-1;
+      message('波奇朝草地轻轻丢出一根小木枝。');
+      return;
+    }
+    const arrive=()=>{
+      dog.petting=null;
+      if (visual.jimihen!==dog) return;
+      walker.position.facing=dog.x>walker.position.x?1:-1;
+      dog.facing=-walker.position.facing;
+      dog.petted=visualTime;
+      visual.yardEffects.jimihen=visualTime;
+      walker.act('yard-pet',2.4);
+      simulation.petJimihen();
+    };
+    dog.petting=arrive;
+    walker.go(...petPoint(dog,88),arrive);
+    if (walker.goal?.arrive!==arrive) dog.petting=null;
+  }
+
+  function dogWalk(dog,point,speed,minimum=.26) {
+    const route=GardenArt.visitRoute([dog.x,dog.y],point,true);
+    return {route, age:0, duration:Math.max(minimum,route.distance/speed)};
+  }
+
+  function moveDog(dog,walk,dt) {
+    walk.age+=dt;
+    const progress=Math.min(1,walk.age/walk.duration);
+    const [x,y,,,face]=GardenArt.alongVisit(walk.route,progress,walk.duration,29);
+    if (Math.abs(face)>.12) dog.facing=Math.sign(face);
+    dog.x=x; dog.y=y;
+    dog.settled=progress>=1;
+    return dog.settled;
+  }
+
+  function updateFetch(dog,dt) {
+    const fetch=dog.fetch, reduced=reducedMotion.matches;
+    fetch.age+=dt;
+    const p=walker.position;
+    const returnTo=()=>GardenPaths.ground(p.x+(p.x<dog.x?75:-75),p.y+9);
+    if (fetch.phase==='throw' && fetch.age>=.64) {
+      fetch.phase='chase'; fetch.age=0;
+      fetch.walk=dogWalk(dog,fetch.target,reduced?420:325,.48);
+    } else if (fetch.phase==='chase' && moveDog(dog,fetch.walk,dt)) {
+      fetch.phase='return'; fetch.age=0;
+      fetch.walk=dogWalk(dog,returnTo(),reduced?345:219,.55);
+    } else if (fetch.phase==='return') {
+      const arrived=moveDog(dog,fetch.walk,dt);
+      if (!arrived && fetch.age<7.5) return;
+      if (Math.hypot(dog.x-p.x,dog.y-p.y)>126 && fetch.age<7.5) {
+        fetch.walk=dogWalk(dog,returnTo(),reduced?345:245);
+        return;
+      }
+      fetch.phase='finish'; fetch.age=0; dog.settled=true;
+      dog.facing=p.x>dog.x?1:-1;
+      simulation.rewardFetch();
+    } else if (fetch.phase==='finish' && fetch.age>=.85) {
+      dog.fetch=null;
+    }
+  }
+
   function updateYardEcology(dt) {
     const s=simulation.state, period=simulation.keyPeriod();
     visual.gardenDaylight=s.weather==='clear' && (period==='morning' || period==='afternoon');
-    const canStay=s.weather==='clear' && period!=='night' && !visual.ensemble && !s.event;
-    if (!canStay) {
+    if (s.map!=='yard' || ensembleOnStage(visual) || s.event) {
       if (visual.jimihen) {
         delete visual.jimihen;
-        nextJimihen=simulation.between(125,190);
+        nextJimihen=simulation.between(60,95);
       }
       return;
     }
     if (dialog.hasAttribute('open')) return;
+    const reduced=reducedMotion.matches;
     if (!visual.jimihen) {
-      if (!visual.gardenDaylight || s.map!=='yard') return;
+      if (s.weather==='rain') return;
       nextJimihen-=dt;
       if (nextJimihen>0) return;
-      visual.jimihen={age:0,petted:-Infinity,visitingFor:simulation.between(55,76)};
+      const [x,y]=yardFeatures.jimihen.entry;
+      const dog={x,y,age:0,facing:1,settled:false,petted:-Infinity,visitingFor:simulation.between(62,83),listen:0};
+      dog.walk=dogWalk(dog,yardFeatures.jimihen.point,reduced?260:76);
+      visual.jimihen=dog;
     }
     const dog=visual.jimihen;
-    dog.age+=dt;
-    if (dog.age>=dog.visitingFor+3.4) {
-      delete visual.jimihen;
-      nextJimihen=simulation.between(125,190);
+    if (dog.fetch) { updateFetch(dog,dt); return; }
+    if (dog.petting && walker.goal?.arrive!==dog.petting) dog.petting=null;
+    if (dog.petting || visualTime-dog.petted<2.4 || !petActions.hidden) return;
+    const p=walker.position;
+    const playing=walker.pose==='guitar' && !walker.inBox;
+    dog.listen=playing?Math.min(2,dog.listen+dt):0;
+    dog.sleeping=playing && dog.sleeping;
+
+    if (dog.walk) {
+      if (!moveDog(dog,dog.walk,dt)) return;
+      dog.walk=null;
+      if (dog.leaving) {
+        delete visual.jimihen;
+        nextJimihen=simulation.between(60,95);
+        return;
+      }
+    }
+    if (dog.listen>=1.4) {
+      const target=walker.onDeck()?[333,529]:GardenPaths.ground(p.x+(p.x<815?82:-82),p.y+20);
+      const distance=Math.hypot(dog.x-target[0],dog.y-target[1]);
+      if (distance>47) {
+        dog.sleeping=false;
+        dog.walk=dogWalk(dog,target,reduced?220:115);
+      } else {
+        dog.sleeping=true;
+        dog.facing=p.x>dog.x?1:-1;
+      }
       return;
     }
-    dog.arriving=dog.age<2.7;
-    dog.settled=!dog.arriving && dog.age<dog.visitingFor;
-    const progress=reducedMotion.matches ? Number(dog.settled) :
-      dog.arriving ? easeMotion(dog.age/2.7) : easeMotion((dog.visitingFor+3.4-dog.age)/3.4);
-    const {point:[x,y],entry:[fromX,fromY]}=yardFeatures.jimihen;
-    dog.x=fromX+(x-fromX)*progress;
-    dog.y=fromY+(y-fromY)*progress;
+    dog.age+=dt;
+    if (dog.age>dog.visitingFor) {
+      dog.sleeping=false;
+      dog.leaving=true;
+      dog.walk=dogWalk(dog,yardFeatures.jimihen.entry,reduced?245:92);
+    }
   }
 
   function updateCamera(dt) {
@@ -5583,10 +6997,12 @@ const GardenArt = (() => {
       delete visual.friendActivity;
       restoreHint();
     }
+    visual.inDialogue=modal==='visitor' && dialog.hasAttribute('open');
     visual.approachingVisitor=dialog.hasAttribute('open')?null:visitorApproach?.visit;
-    visual.heldVisitor=modal==='visitor' && dialog.hasAttribute('open') ? visitorText?.visit : visual.approachingVisitor || visual.friendActivity?.visit;
+    visual.heldVisitor=modal==='visitor' && dialog.hasAttribute('open') ? visitorText?.visit :
+      visual.approachingVisitor || visual.friendActivity?.visit || (walker.pose==='meal' && visual.sharedMeal?.visit);
     if(!simulation.state.event && modal!=='anomaly' && modal!=='midnight-encore') {
-      simulation.tick(dt,visual.heldVisitor,modal!=='settings' && modal!=='import-confirm');
+      simulation.tick(dt,visual.heldVisitor,walker.pose!=='meal' && modal!=='settings' && modal!=='import-confirm');
     }
     syncEnsemble();
     const wasEating=walker.pose==='meal';
@@ -5603,12 +7019,16 @@ const GardenArt = (() => {
     } else if (simulation.outing && wasOnStage!==ensembleOnStage(visual)) {
       renderPanel();
     }
+    if (visual.sharedMeal) {
+      if (walker.pose!=='meal' || ensembleOnStage(visual) || visual.sharedMeal.area!==simulation.state.map) visual.sharedMeal=null;
+      else visual.sharedMeal.age=walker.age;
+    }
     updateCamera(dt);
     if (now>=nextNatureMix) {
       syncNature();
       nextNatureMix=now+200;
     }
-    if (!dialog.hasAttribute('open') && !walker.goal && !walker.queue.length && !mapPreview && simulation.canPlayMidnightEncore()) {
+    if (!dialog.hasAttribute('open') && walker.pose!=='meal' && !walker.goal && !walker.queue.length && !mapPreview && simulation.canPlayMidnightEncore()) {
       showModal('midnight-encore');
     }
     if (visual.encore) {
@@ -5623,6 +7043,8 @@ const GardenArt = (() => {
     if (!mealReceipt.hidden && visualTime>=visual.mealReceiptUntil) mealReceipt.hidden=true;
     updateVisual(dt);
     updateYardEcology(dt);
+    updatePetActions();
+    updateNightSky(dt);
     updateLandmarkBadges(dt);
     GardenArt.updateActors(walker,simulation.state,visualTime,visual,dt,reducedMotion.matches);
     if (fieldEffects.length) fieldEffects=fieldEffects.filter(effect=>visualTime-effect.at<1.4);

@@ -38,6 +38,10 @@ const GardenFittedOutfitSources = {"school":"data:image/webp;base64,UklGRojiAgBX
               <summary><span class="sr-only">天气</span><span id="weather-icon" data-icon="breeze"></span><span id="weather">晴天微风</span><span class="chevron" data-icon="chevron"></span></summary>
               <div class="scene-options" id="weather-options"></div>
             </details>
+            <details class="scene-menu" id="season-menu">
+              <summary><span class="sr-only">季节</span><span id="season-icon" data-icon="flower"></span><span id="season">春 · 樱风</span><span class="chevron" data-icon="chevron"></span></summary>
+              <div class="scene-options" id="season-options"></div>
+            </details>
           </div>
           <div class="status-bar">
             <div class="stat"><span class="stat-icon coin" data-icon="coin"></span><div><span class="stat-label">花币</span><strong id="coins">120</strong></div></div>            <button class="stat stat-button" id="open-collection" type="button"><span class="stat-icon collection" data-icon="book"></span><span><span class="stat-label">图鉴</span><strong id="discovered">0 / 45</strong></span></button>            <div class="stat mood-stat"><span class="stat-icon mood" data-icon="moon"></span><div><span class="stat-label">妄想值 <span id="mood-number">0%</span></span><meter id="mood" min="0" max="100" value="0" aria-label="妄想值"></meter></div></div>            <button class="scene-button bocchi-button" id="bocchi-menu" type="button" aria-haspopup="dialog" aria-label="波奇动作" title="波奇动作">
@@ -55,6 +59,11 @@ const GardenFittedOutfitSources = {"school":"data:image/webp;base64,UklGRojiAgBX
             <span class="journal-banner-open">点击阅读</span>
           </button>
           <span class="sr-only" id="journal-announcement" role="status"></span>
+          <button class="star-target" id="wish-star" type="button" data-do="wish-star" aria-label="向流星许愿" title="向流星许愿" hidden></button>
+          <div class="pet-actions" id="pet-actions" role="group" aria-label="与吉米亨互动" hidden>
+            <button type="button" data-do="pet-jimihen">摸摸头</button>
+            <button type="button" data-do="fetch-jimihen">丢小木枝</button>
+          </div>
           <div class="scene-bottom">
             <button class="playing" id="scene-sound" type="button" data-audio-state="ready"><span class="playing-icon" data-icon="music"></span><span id="playing">开启音乐</span></button>
             <div class="scene-actions" id="scene-actions">

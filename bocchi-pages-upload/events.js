@@ -21,10 +21,10 @@ class GardenSimulation {
     return {
       version: 1, last: this.now(), time: 0, coins: 120, size: 3, plots,
       selected: 'tomato', track: 'folk', soundtrack: 'auto', period: 'auto', weather: 'clear', muted: false,
-      natureAudio: true, yardLights: 'auto',
+      natureAudio: true, yardLights: 'auto', season: 'spring', seasonAuto: true, seasonSince: 0,
       mood: 0, seeds: { radish: 2, strawberry: 1 }, mystery: {}, storage: {}, crafts: {},
       craftStats: Object.fromEntries(GardenData.recipes.map(recipe => [recipe.id, { made: 0, gifted: 0 }])),
-      guestbook: [], mealEffects: {},
+      guestbook: [], mealEffects: {}, bonds: { nijika: 0, ryo: 0, kita: 0 },
       ensemble: { unlocked: false, startedAt: 0, endsAt: 0, readyAt: 0, keepVoid: false },
       discovered: [], journal: ['begin'], owned: [], equipped: [],
       visitor: null, nextInvitation: 0, iou: null, event: null, nextVisit: this.between(60,120), nextEvent: this.between(90,150),
@@ -72,6 +72,7 @@ class GardenSimulation {
       track: oneOf(...tracks), selected: oneOf(...crops), period: oneOf('auto', ...D.periods.map(item => item.id)),
       weather: oneOf(...D.weathers.map(item => item.id)), soundtrack: oneOf('auto', ...Object.keys(D.soundtracks)),
       mood: value => seconds(value) && value <= 100, muted: flag, sheltered: flag, vinylTexture: flag,
+      season: oneOf(...D.seasons.map(item => item.id)), seasonAuto: flag, seasonSince: seconds,
       natureAudio: flag, yardLights: oneOf(...Object.keys(D.yardLightModes)),
       seeds: keyed(crops, count), mystery: keyed(crops, count), midnightSeeds: keyed(crops, count),
       storage: keyed(variants, count), crafts: keyed(recipes, count),
@@ -86,11 +87,12 @@ class GardenSimulation {
       }),
       visitor: nullable(value => record(value) && visitors.includes(value.id) && seconds(value.start) &&
         seconds(value.leaves) && value.leaves >= value.start &&
-        optional(value, { gifted: flag, spoken: flag, moved: seconds, walkPause: seconds, target: nullable(plotIndex), line: text })),
+        optional(value, { gifted: flag, spoken: flag, moved: seconds, walkPause: seconds, porch: flag, target: nullable(plotIndex), line: text })),
       guestbook: value => Array.isArray(value) && value.every(entry => record(entry) &&
         recipes.includes(entry.recipe) && D.recipeById[entry.recipe].gift === entry.visitor &&
         visitors.includes(entry.visitor) && text(entry.text) && seconds(entry.at) && entry.at <= 8.64e15),
       craftStats: keyed(recipes, value => record(value) && optional(value, { made: count, gifted: count })),
+      bonds: keyed(visitors, value => count(value) && value <= 50),
       mealEffects: keyed(recipes, value => record(value) && seconds(value.startedAt) && seconds(value.endsAt)),
       ensemble: value => record(value) && optional(value, {
         unlocked: flag, keepVoid: flag, startedAt: seconds, endsAt: seconds, readyAt: seconds
@@ -112,6 +114,10 @@ class GardenSimulation {
       const saved = JSON.parse(localStorage.getItem(GardenSimulation.saveKey));
       if (!saved || saved.version !== 1 || ![3,4,5].includes(saved.size) || saved.plots?.length !== saved.size ** 2) return fallback;
       const state = { ...fallback, ...saved };
+      if (!GardenData.seasons.some(item => item.id === state.season)) state.season = fallback.season;
+      if (typeof state.seasonAuto !== 'boolean') state.seasonAuto = fallback.seasonAuto;
+      if (!Number.isFinite(saved.seasonSince) || saved.seasonSince < 0 || saved.seasonSince > state.time ||
+          !GardenData.seasons.some(item => item.id === saved.season)) state.seasonSince = state.time;
       if (typeof state.natureAudio !== 'boolean') state.natureAudio = fallback.natureAudio;
       if (!Object.keys(GardenData.yardLightModes).includes(state.yardLights)) state.yardLights = fallback.yardLights;
       const avatar={...fallback.bocchi,...state.bocchi};
@@ -178,6 +184,13 @@ class GardenSimulation {
       return [id, { made, gifted }];
     }));
     s.ensemble = { ...defaultEnsemble, ...saved.ensemble };
+    const playedTogether = s.journal.includes(GardenData.ensemble.journalId) || s.ensemble.endsAt > 0;
+    s.bonds = Object.fromEntries(Object.keys(GardenData.visitors).map(id => {
+      const historicalGifts = GardenData.recipes.find(recipe => recipe.gift === id);
+      const points = saved.bonds?.[id];
+      const fromHistory = Math.min(50, s.craftStats[historicalGifts.id].gifted * 4 + (playedTogether ? 3 : 0));
+      return [id, Number.isSafeInteger(points) && points >= 0 ? Math.min(50, points) : fromHistory];
+    }));
     s.mealEffects = {};
     for (const { id, meal } of GardenData.recipes) {
       const entry = saved.mealEffects?.[id];
@@ -328,7 +341,7 @@ class GardenSimulation {
     s.teaRestUntil=this.now()+60000;
     this.checkTrack();
     this.write('trail-tea');
-    this.change('喝了一杯花茶，妄想值降低 35%。','sip');
+    this.change('喝了一杯花茶，妄想值降低 35%。','meal-tea');
     return true;
   }
 
@@ -346,6 +359,29 @@ class GardenSimulation {
     this.checkTrack();
     this.write('jimihen');
     this.change('吉米亨把脑袋往掌心里蹭了蹭。妄想值降低 40%。');
+  }
+
+  rewardFetch() {
+    const s = this.state;
+    if (this.random() < .35) {
+      const seed = this.choose(['tomato', 'radish', 'strawberry']);
+      s.seeds[seed] = (s.seeds[seed] || 0) + 1;
+      this.change(`吉米亨放下木枝，还带回了一颗${GardenData.cropById[seed].name}种子。`, 'yard-fetch');
+    } else {
+      s.coins += 8;
+      this.change('吉米亨叼回了木枝，又开心地跳了一下。花币 +8。', 'yard-fetch');
+    }
+  }
+
+  wishOnStar() {
+    const s = this.state;
+    if (this.keyPeriod() !== 'night') return false;
+    s.coins += 25;
+    s.mood = Math.max(0, s.mood - 15);
+    this.checkTrack();
+    this.write('shooting-star');
+    this.change('「希望下次弹错音，也能笑一下再接着弹……」花币 +25 · 妄想值 −15。', 'yard-wish');
+    return true;
   }
 
   cycleYardLights() {
@@ -430,7 +466,7 @@ class GardenSimulation {
   ensembleProgress() {
     const s = this.state;
     const gifted = new Set(GardenData.recipes.filter(recipe => recipe.gift && s.craftStats[recipe.id].gifted > 0).map(recipe => recipe.gift)).size;
-    const shopDecor = GardenData.decor.filter(item => !item.reward);
+    const shopDecor = GardenData.decor.filter(item => !item.reward && !item.season);
     const decor = shopDecor.filter(item => s.owned.includes(item.id)).length;
     return { gifted, decor, decorTotal: shopDecor.length };
   }
@@ -464,6 +500,7 @@ class GardenSimulation {
     s.shyUntil = 0;
     s.nextEvent = Math.max(s.nextEvent, s.time + duration + 12);
     this.write(journalId);
+    for (const { id } of GardenData.ensemble.players) this.addBond(id,2);
     this.change(`${encore}开始！${duration} 秒内全场作物生长 +${Math.round(growthBoost * 100)}%，变异率 ${Math.round(mutationRate * 100)}%。`);
     return true;
   }
@@ -515,6 +552,25 @@ class GardenSimulation {
     this.state.period = period;
     this.checkTrack();
     this.change();
+  }
+
+  setSeason(id) {
+    const s = this.state;
+    if (id !== 'auto' && !GardenData.seasons.some(item => item.id === id)) return;
+    s.seasonAuto = id === 'auto';
+    if (!s.seasonAuto) s.season = id;
+    s.seasonSince = s.time;
+    this.change();
+  }
+
+  advanceSeason() {
+    const s = this.state, { seasons, seasonSeconds } = GardenData;
+    if (!s.seasonAuto || s.time - s.seasonSince < seasonSeconds) return false;
+    const steps = Math.floor((s.time - s.seasonSince) / seasonSeconds);
+    const index = seasons.findIndex(item => item.id === s.season);
+    s.season = seasons[(index + steps) % seasons.length].id;
+    s.seasonSince += steps * seasonSeconds;
+    return true;
   }
 
   setWeather(weather) {
@@ -743,6 +799,7 @@ class GardenSimulation {
     const oldTrack = s.track;
     const oldPeriod = this.keyPeriod();
     s.time += delta;
+    const seasonChanged = this.advanceSeason();
     if (withVisitor) s.nextEvent = Math.max(s.nextEvent, s.time + 3);
     const drift = GardenData.tracks[s.track].mood;
     s.mood = ensemble || soothed ? 0 : Math.max(0, Math.min(100, s.mood + drift * delta));
@@ -760,7 +817,8 @@ class GardenSimulation {
       s.lastEvent = s.event;
       this.change('', 'eerie');
     }
-    if (oldTrack !== s.track || oldPeriod !== this.keyPeriod() || wasVoid !== this.canVoid()) this.onChange?.({});
+    if (seasonChanged) this.change();
+    else if (oldTrack !== s.track || oldPeriod !== this.keyPeriod() || wasVoid !== this.canVoid()) this.onChange?.({});
   }
 
   sell(id) {
@@ -849,6 +907,7 @@ class GardenSimulation {
     } else if (action === 'gift') {
       s.visitor.gifted = true;
       s.craftStats[recipe.id].gifted++;
+      this.addBond(recipe.gift,4);
       s.guestbook.push({ visitor: recipe.gift, recipe: recipe.id, text: recipe.giftLine, at: this.now() });
       s.coins += recipe.worth * 2;
       if (recipe.gift === 'ryo') this.giveSeed(['rose','mandrake'], true);
@@ -868,7 +927,7 @@ class GardenSimulation {
         s.event = null;
         this.write('tea');
       }
-      this.change(`${meal.verb}了一份${name}。 ${meal.text}`, meal.verb === '喝' ? 'sip' : 'eat',
+      this.change(`${meal.verb}了一份${name}。 ${meal.text}`, 'meal-' + id,
         { type: 'meal', recipe: id, indices });
     }
     return true;
@@ -904,7 +963,7 @@ class GardenSimulation {
   arrive(id = this.choose(Object.keys(GardenData.visitors).filter(key => key !== this.state.lastVisitor))) {
     const s = this.state;
     s.lastVisitor = id;
-    s.visitor = { id, start: s.time, leaves: s.time + GardenData.visit.duration, spoken: false, gifted: false, target: null, moved: 0 };
+    s.visitor = { id, start: s.time, leaves: s.time + GardenData.visit.duration, spoken: false, gifted: false, target: null, moved: 0, porch: s.weather === 'rain' };
     s.nextInvitation = s.time + GardenData.visit.invitationGap;
     s.nextVisit = s.time + this.between(60,120);
     this.change(`${GardenData.visitors[id].name}沿着石子小径来串门了。`, 'visit');
@@ -917,16 +976,57 @@ class GardenSimulation {
     return age>=GardenData.visit.arrivalSeconds && remaining>departure;
   }
 
+  addBond(id, points) {
+    this.state.bonds[id] = Math.min(50, this.state.bonds[id] + points);
+  }
+
+  hearts(id) {
+    return GardenData.bondHearts.filter(points => this.state.bonds[id] >= points).length;
+  }
+
+  companionContext(id) {
+    const { weather, mood } = this.state;
+    const { weather: lines, period, uneasy } = GardenData.friendContext;
+    return [lines[weather]?.[id], period[this.keyPeriod()], mood >= 60 ? uneasy[id] : ''].filter(Boolean).join('');
+  }
+
+  canShareMeal(recipe, id, visit) {
+    if (!recipe || !this.state.crafts[recipe.id] || !GardenData.shareReplies[id]?.[recipe.id]) return false;
+    if (visit) return visit.id === id && this.canTalk(visit);
+    return this.outing?.friend === id && this.state.visitor?.id !== id && !this.isEnsembleActive();
+  }
+
+  shareMeal(recipe, id, visit) {
+    if (!this.canShareMeal(recipe, id, visit)) return false;
+    const s = this.state;
+    const reaction = GardenData.shareReplies[id][recipe.id];
+    const mood = Math.min(s.mood, { pie: 6, soup: 4, jam: 5, roast: 5, tea: 12 }[recipe.id]);
+    s.crafts[recipe.id]--;
+    this.addBond(id,3);
+    s.mood -= mood;
+    s.nextEvent = Math.max(s.nextEvent, s.time + 5);
+    const thanks = id === 'ryo'
+      ? `凉留了 1 颗${this.giveSeed(['radish','strawberry','tomato'])}种子。`
+      : `${GardenData.visitors[id].name}在碟边放下了 5 花币。`;
+    if (id !== 'ryo') s.coins += 5;
+    const relief = Math.round(mood) ? ` 妄想值降低 ${Math.round(mood)} 点。` : '';
+    this.change(`${GardenData.visitors[id].name} · ${reaction} ${thanks}${relief}`,
+      'meal-' + recipe.id, { type: 'meal', recipe: recipe.id, indices: [], share: { id, visit, area: s.map, reaction } });
+    return true;
+  }
+
   talk(visit = this.state.visitor) {
     const s = this.state;
     if (!this.canTalk(visit)) return false;
     const v = visit;
     const who = GardenData.visitors[v.id];
+    const context = this.companionContext(v.id);
     const night = this.isNight() || s.mood >= 65;
     let line = v.spoken && typeof v.line === 'string' ? v.line : night ? who.night : who.day;
     let reward = '';
     if (!v.spoken) {
       v.spoken = true;
+      this.addBond(v.id,1);
       this.write('friends');
       if (v.id === 'nijika') {
         this.waterAll();
@@ -957,7 +1057,7 @@ class GardenSimulation {
       }
       v.line = line;
     }
-    this.change(reward || `${who.name} · ${line}`, 'visit', { type: 'dialogue', character: v.id, text: line, visit: v });
+    this.change(reward || `${who.name} · ${line}`, 'visit', { type: 'dialogue', character: v.id, text: line, context, visit: v });
     return true;
   }
 

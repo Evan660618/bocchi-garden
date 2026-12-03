@@ -131,6 +131,8 @@ const GardenAudio = (() => {
     wave: [74, 78], bass: [45, 52], shutter: [77, 84],
     'trail-chime': [76, 81, 83, 88], 'trail-record-a': [45, 52, 57, 54, 52],
     'trail-record-b': [48, 55, 51, 58, 55], 'trail-metronome': [76],
+    'yard-wish': [81, 88, 93, 95], 'yard-umbrella': [83, 90], 'yard-pinwheel': [76, 81, 85],
+    'yard-stove': [60, 74], 'yard-snowman': [84, 79, 91], 'yard-fetch': [69, 76, 81],
     'yard-chime': [76, 81, 83], 'yard-amp': [55, 62, 67, 71], 'yard-drum': [48, 50, 77],
     'midnight-drum': [57, 64, 69, 71],
     'midnight-tea': [76, 81],
@@ -144,7 +146,7 @@ const GardenAudio = (() => {
   let attempted = false, lastResume = -Infinity, startingUntil = 0;
   let lastAudioTime = 0, clockProgressedAt = 0, queuedCue;
   let nature;
-  let landscape = { enabled: true, weather: 'clear', night: false, water: 0 };
+  let landscape = { enabled: true, weather: 'clear', night: false, water: 0, season: 'spring', twilight: false };
 
   function natureLayer(buffer, high, low, offset, out) {
     const source = context.createBufferSource();
@@ -200,20 +202,21 @@ const GardenAudio = (() => {
   function updateNature() {
     if (!nature || context.state === 'closed') return;
     const now = context.currentTime;
-    const { enabled, weather, night, water } = landscape;
+    const { enabled, weather, night, water, season, twilight } = landscape;
     const rain = weather === 'rain';
     nature.mix.gain.setTargetAtTime(enabled && !document.hidden ? 1 : 0, now, .24);
-    nature.detail.gain.setTargetAtTime(enabled && (rain || night) ? 1 : 0, now, .06);
-    nature.wind.level.setTargetAtTime(rain ? .013 : weather === 'fog' || night ? .097 : .15, now, .64);
+    nature.detail.gain.setTargetAtTime(enabled && (rain || night || season === 'summer' && twilight) ? 1 : 0, now, .16);
+    nature.wind.level.setTargetAtTime(rain ? .013 : weather === 'fog' || night ? .097 : season === 'summer' ? .17 : .15, now, .64);
     nature.rain.level.setTargetAtTime(rain ? .16 : 0, now, .60);
     nature.stream.level.setTargetAtTime(water * (rain ? .105 : .16), now, .38);
   }
 
-  function setNature(enabled, weather, night, water) {
+  function setNature(enabled, weather, night, water, season, twilight) {
     water = Math.round(water * 100) / 100;
-    const sceneChanged = enabled !== landscape.enabled || weather !== landscape.weather || night !== landscape.night;
+    const sceneChanged = enabled !== landscape.enabled || weather !== landscape.weather || night !== landscape.night ||
+      season !== landscape.season || twilight !== landscape.twilight;
     if (!sceneChanged && water === landscape.water) return;
-    landscape = { enabled, weather, night, water };
+    landscape = { enabled, weather, night, water, season, twilight };
     if (nature && sceneChanged) {
       nature.nextDetail = context.currentTime + (weather === 'rain' ? 2 : 10) + Math.random() * 6;
     }
@@ -221,20 +224,21 @@ const GardenAudio = (() => {
   }
 
   function natureDetails(now) {
-    const { enabled, weather, night } = landscape;
+    const { enabled, weather, night, season, twilight } = landscape;
     const rain = weather === 'rain';
-    if (!enabled || (!rain && !night)) return;
+    const summer = season === 'summer' && (night || twilight) && weather === 'clear';
+    if (!enabled || (!rain && !night && !summer)) return;
     if (!Number.isFinite(nature.nextDetail)) nature.nextDetail = now + (rain ? 2 : 10) + Math.random() * 6;
     if (now < nature.nextDetail) return;
-    nature.nextDetail = now + (rain ? 3 + Math.random() * 6 : 13 + Math.random() * 17);
+    nature.nextDetail = now + (rain ? 3 + Math.random() * 6 : summer ? 6 + Math.random() * 8 : 13 + Math.random() * 17);
     if (rain) {
       const note = 78 + Math.random() * 7;
       pluck(note, now + .03, .17, .021, 'bell', nature.detail, null, .010);
       pluck(note - 7, now + .043, .15, .008, 'bell', nature.detail, null, .017);
     } else {
-      const chirps = Math.random() < .55 ? 2 : 3;
+      const chirps = summer ? 4 : Math.random() < .55 ? 2 : 3;
       for (let i = 0; i < chirps; i++) {
-        const at = now + .03 + i * .178;
+        const at = now + .03 + i * (summer ? .115 : .178);
         pluck(85 - i * .55, at, .13, .008, 'bell', nature.detail, null, .037);
         pluck(90 - i * .55, at + .018, .09, .0028, 'bell', nature.detail, null, .026);
       }
@@ -374,7 +378,7 @@ const GardenAudio = (() => {
     osc.stop(at + length + .015);
   }
 
-  function brushBeat(at, box, out, strength = 1) {
+  function filteredNoise(at,out,{frequency,level,attack,release,offset=0,end=frequency,q=.8}) {
     if (!noise) {
       noise = context.createBuffer(1, Math.ceil(context.sampleRate * .26), context.sampleRate);
       const data = noise.getChannelData(0);
@@ -384,18 +388,25 @@ const GardenAudio = (() => {
     source.buffer = noise;
     const filter = context.createBiquadFilter();
     const volume = context.createGain();
-    const release = box ? .16 : .11;
     filter.type = 'bandpass';
-    filter.frequency.value = box ? 440 : 2380;
-    filter.Q.value = box ? .7 : .8;
+    filter.frequency.setValueAtTime(frequency, at);
+    filter.frequency.exponentialRampToValueAtTime(end, at+release);
+    filter.Q.value = q;
     volume.gain.setValueAtTime(.0001, at);
-    volume.gain.exponentialRampToValueAtTime((box ? .032 : .024) * strength, at + .009);
-    volume.gain.exponentialRampToValueAtTime(.0001, at + release);
+    volume.gain.exponentialRampToValueAtTime(level, at+attack);
+    volume.gain.exponentialRampToValueAtTime(.0001, at+release);
     source.connect(filter);
     filter.connect(volume);
     volume.connect(out);
-    source.start(at, box ? .019 : .047);
-    source.stop(at + release + .012);
+    source.start(at,offset);
+    source.stop(at+release+.012);
+  }
+
+  function brushBeat(at, box, out, strength = 1) {
+    filteredNoise(at,out,{
+      frequency:box?440:2380, level:(box?.032:.024)*strength, attack:.009,
+      release:box?.16:.11, offset:box?.019:.047, q:box?.7:.8
+    });
   }
 
   function ensembleBeat(score, bar, beat, at, out) {
@@ -562,12 +573,45 @@ const GardenAudio = (() => {
     vinyl.texture.gain.setTargetAtTime(enabled ? .002 : 0, context.currentTime, .13);
   }
 
+  const mealCues = ['meal-pie','meal-soup','meal-jam','meal-roast','meal-tea'];
+
+  function playMeal(cue,at) {
+    const tone=(note,delay,length,level,color)=>pluck(note,at+delay,length,level,color,master);
+    const texture=(delay,frequency,end,level,attack,release)=>filteredNoise(at+delay,master,{frequency,end,level,attack,release});
+    if (cue==='meal-pie') {
+      texture(.74,2200,900,.034,.007,.080);
+      texture(.82,1720,850,.023,.012,.094);
+      texture(1.00,1420,720,.012,.014,.092);
+      tone(74,1.12,.34,.024,'felt');
+      tone(81,1.50,.40,.022,'bell');
+    } else if (cue==='meal-soup') {
+      texture(.53,570,930,.023,.056,.24);
+      texture(.74,610,840,.015,.04,.21);
+      texture(1.07,980,420,.024,.039,.21);
+      tone(63,1.18,.21,.015,'felt');
+      tone(79,1.40,.41,.018,'bell');
+    } else if (cue==='meal-jam') {
+      texture(.91,970,610,.013,.021,.13);
+      [76,81,88,93].forEach((note,i)=>tone(note,.94+i*.055,.63-i*.075,.027-i*.004,'bell'));
+    } else if (cue==='meal-roast') {
+      texture(.59,1640,790,.025,.009,.12);
+      [45,52,57].forEach((note,i)=>tone(note,.70+i*.022,.32,.031,'rock'));
+      [45,57].forEach((note,i)=>tone(note,1.02+i*.028,.24,.026,'rock'));
+      tone(64,1.28,.34,.016,'nylon');
+    } else {
+      texture(.98,760,400,.017,.05,.22);
+      texture(1.58,470,380,.014,.085,.24);
+      [76,83,88].forEach((note,i)=>tone(note,1.52+i*.15,.76-i*.08,.022-i*.003,'bell'));
+    }
+  }
+
   function play(cue) {
-    if (!context || muted || document.hidden || !cues[cue]) return;
+    if (!context || muted || document.hidden || (!cues[cue] && !mealCues.includes(cue))) return;
     if (context.state !== 'running') {
       if (performance.now() - lastResume < 350) queuedCue = { cue, expiry: performance.now() + 500 };
       return;
     }
+    if (mealCues.includes(cue)) { playMeal(cue,context.currentTime+.025); return; }
     const eerie = cue === 'eerie';
     if (eerie && track === 'ensemble') return;
     if (cue.startsWith('midnight-')) {
@@ -600,8 +644,12 @@ const GardenAudio = (() => {
         pluck(first, at, .19, .043, 'bass', master);
         pluck(second, at + .13, .17, .035, 'bass', master);
         pluck(bell, at + .28, .65, .034, 'bell', master, null, .021);
+      } else if (cue === 'yard-umbrella') {
+        cues[cue].forEach((note, i) => pluck(note, at + i * .047, .18, .014 - i * .004, 'bell', master, null, .014));
+      } else if (cue === 'yard-wish') {
+        cues[cue].forEach((note, i) => pluck(note, at + i * .125, 1.15, .04 - i * .005, 'bell', master, null, .018));
       } else {
-        const chime = cue === 'yard-chime';
+        const chime = ['yard-chime','yard-snowman','yard-pinwheel'].includes(cue);
         cues[cue].forEach((note, i) => pluck(note, at + i * (chime ? .135 : .025),
           chime ? .94 - i * .09 : .43 + i * .13, chime ? .052 - i * .006 : .046 - i * .005,
           chime ? 'bell' : 'nylon', master, null, chime ? .020 : undefined));

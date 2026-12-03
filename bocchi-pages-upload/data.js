@@ -56,22 +56,26 @@ const GardenData = (() => {
   const recipes = [
     { id: 'pie', name: '完熟芒果盒草莓派', cost: { strawberry: 2, tomato: 1 }, worth: 145, gift: 'nijika', icon: 'flower',
       giftLine: '「脆皮烤得刚刚好！下次排练我带茶来。」虹夏笑着把回礼放在桌上。',
-      meal: { verb: '吃', seconds: 45, mood: 30, growth: .20, color: '#dd8d9c', text: '妄想值降低 30 点，45 秒内作物生长速度 +20%。' } },
+      meal: { duration: 1.88, taste: .40, still: .64, verb: '吃', seconds: 45, mood: 30, growth: .20, color: '#dd8d9c', text: '妄想值降低 30 点，45 秒内作物生长速度 +20%。' } },
     { id: 'soup', name: '凉的特调草味浓汤', cost: { radish: 2, potato: 1 }, worth: 160, gift: 'ryo', icon: 'kettle',
       giftLine: '「原来草的味道也能这么讲究。」凉喝完最后一口，递来一颗珍藏的种子。',
-      meal: { verb: '喝', seconds: 30, water: true, growth: .15, color: '#91b18d', text: '浇润全部成长中的干地，30 秒内作物生长速度 +15%。' } },
+      meal: { duration: 2.18, taste: .52, still: .66, verb: '喝', seconds: 30, water: true, growth: .15, color: '#91b18d', text: '浇润全部成长中的干地，30 秒内作物生长速度 +15%。' } },
     { id: 'jam', name: '喜多网红星光果酱', cost: { blueberry: 2, strawberry: 1 }, worth: 190, gift: 'kita', icon: 'sun',
       giftLine: '「颜色和晚霞一样！我想让全院一起拍照。」晒着暖光的作物会快快长大。',
-      meal: { verb: '吃', seconds: 45, mutation: .15, color: '#b295ce', text: '45 秒内作物变异率 +15 个百分点。' } },
+      meal: { duration: 1.94, taste: .49, still: .60, verb: '吃', seconds: 45, mutation: .15, color: '#b295ce', text: '45 秒内作物变异率 +15 个百分点。' } },
     { id: 'roast', name: '失真摇滚能量烤南瓜', cost: { pumpkin: 2, sunflower: 1 }, worth: 280, icon: 'guitar',
-      meal: { verb: '吃', seconds: 60, rock: .25, color: '#e3ac66', text: '60 秒内摇滚作物变异率 +25 个百分点。' } },
+      meal: { duration: 1.83, taste: .35, still: .58, verb: '吃', seconds: 60, rock: .25, color: '#e3ac66', text: '60 秒内摇滚作物变异率 +25 个百分点。' } },
     { id: 'tea', name: '午夜低语安神花茶', cost: { mushroom: 1, rose: 1, midnight: 1 }, worth: 520, icon: 'moon',
-      meal: { verb: '喝', seconds: 30, soothe: true, color: '#96bfc4', text: '驱散异象，妄想值归零并平静 30 秒，首次饮用解锁午夜手账。' } }
+      meal: { duration: 2.45, taste: .43, still: .51, verb: '喝', seconds: 30, soothe: true, color: '#96bfc4', text: '驱散异象，妄想值归零并平静 30 秒，首次饮用解锁午夜手账。' } }
   ];
   const recipeById = Object.fromEntries(recipes.map(recipe => [recipe.id, recipe]));
   const companionSprite = {
     src: typeof GardenCompanionImageSource === 'string' ? GardenCompanionImageSource : 'companions.webp',
     columns: ['nijika', 'ryo', 'kita'], width: 288, height: 424, baseline: 419
+  };
+  const companionWalkSprite = {
+    src: typeof GardenCompanionWalkImageSource === 'string' ? GardenCompanionWalkImageSource : 'companions-walk.webp',
+    rows: ['nijika', 'ryo', 'kita'], width: 320, height: 440, baseline: 424, frames: 4
   };
 
   const decor = [
@@ -83,6 +87,12 @@ const GardenData = (() => {
     { id: 'tea', name: '午后藤椅茶角', place: '池塘边 · 点击茶角坐一会儿', price: 140, icon: 'kettle' },
     { id: 'chime', name: '铃兰风铃花盆', place: '小屋墙边 · 点击摇响风铃', price: 85, icon: 'breeze' },
     { id: 'tree', name: '杏粉花树', place: '远景草坡', price: 180, icon: 'tree' },
+    { id: 'sakura-pinwheel', name: '樱花风车', place: '露台旁 · 点一下转动花瓣', price: 66,
+      icon: 'flower', season: 'spring', point: [458,386], cue: 'yard-pinwheel', line: '樱花风车转起来，捎走了一小片春风。' },
+    { id: 'sweet-potato-stove', name: '秋日烤红薯小炉', place: '池塘北岸 · 点一下拨旺炭火', price: 92,
+      icon: 'kettle', season: 'autumn', point: [1068,473], cue: 'yard-stove', line: '炉里噼啪一响，飘来一阵烤红薯的甜香。' },
+    { id: 'mini-snowman', name: '冬日迷你雪人', place: '田边草地 · 点一下轻晃围巾', price: 75,
+      icon: 'snow', season: 'winter', point: [833,609], cue: 'yard-snowman', line: '小雪人的围巾晃了晃，抖下几粒亮晶晶的雪。' },
     { id: 'drum-rack', name: '迷你架子鼓花架', place: '练琴露台旁 · 点击敲个小节拍', icon: 'flower', reward: true, unlock: '完成 3 次委托解锁' },
     { id: 'starlit-chime', name: '星夜拨片风铃', place: '小屋门廊 · 摆放后冷雾减淡，午夜怪谈变异概率 +8 个百分点',
       icon: 'moon', reward: true, unlock: '完成凌晨安可解锁', midnightBonus: .08 }
@@ -141,6 +151,7 @@ const GardenData = (() => {
     ['midnight-teacup','对面的空位','我捧着茶，等对面那杯也凉下来。杯底压着一张纸，上面写着「可以坐一会儿吗？」我把纸翻过来，写了一个小小的「嗯」。'],
     ['midnight-record','B面第零首','唱针慢慢退回开头，放出我上次过桥时哼的两小节。有人用指尖轻轻打着拍子，直到我自己也忘了唱过什么。'],
     ['midnight-encore','致同样躲在角落里的你','草叶间的眼睛眨了一下，栅栏那边轻轻拍了两下手。你们可以留在原来的地方听。我也会待在这里，把最后一拍留给你们。'],
+    ['shooting-star','给星星的悄悄话','流星划过去时，我小声许愿：下次弹错音，也能笑一下再接着弹。星星没有回答，只把一点亮光留在了弦上。'],
     ['jimihen','尾巴摇出的节拍','吉米亨把脑袋搁在我的手心，尾巴轻轻拍了三下草地。我也跟着数了三拍。第四拍留给它打个盹吧。']
   ];
 
@@ -174,7 +185,7 @@ const GardenData = (() => {
   };
 
   const visit = {
-    entrance: [1316,648], welcome: [705,626], arrivalSeconds: 4.4, departureSeconds: 4.5,
+    entrance: [1316,648], welcome: [705,626], porch: [1083,402], arrivalSeconds: 4.4, departureSeconds: 4.5,
     duration: 45, invitationGap: 54,
     timing(visitor,time) {
       const age=time-visitor.start-(visitor.walkPause || 0), remaining=visitor.leaves-time;
@@ -193,7 +204,9 @@ const GardenData = (() => {
       stops: [[534,616],[364,561]],
       topics: [
         ['聊聊小苗','最小的那株也有自己的速度。我们给它留点阳光，明天再来看吧。'],
-        ['聊聊排练','先从最熟的那四拍开始。你不必抬头，看我的鼓槌就好！']
+        ['聊聊排练','先从最熟的那四拍开始。你不必抬头，看我的鼓槌就好！'],
+        ['听听雨滴的节拍','屋檐的雨滴总在抢拍呢。下回拿空花盆试试，说不定能给它找个伴！'],
+        ['聊聊想办的演出','我想在院子里搭个小舞台，第一排就放三把椅子。','其实我也会怕冷场。你在台上弹第一声，我就知道可以数下一拍了。']
       ],
       together: { label:'一起打拍子', pose:'guitar', line:'虹夏轻敲四拍，波奇在下一拍接上了和弦。' }
     },
@@ -208,7 +221,9 @@ const GardenData = (() => {
       stops: [[851,611],[831,520]],
       topics: [
         ['聊聊贝斯','有时就弹一个音。剩下的地方留给别人，听起来反而更完整。'],
-        ['聊聊田边的草','同一片草地，雨前和雨后的味道不一样。今天这批，我比较推荐闻。']
+        ['聊聊田边的草','同一片草地，雨前和雨后的味道不一样。今天这批，我比较推荐闻。'],
+        ['聊聊旧唱片','我喜欢唱完以后还在转的那几秒。听，唱针底下还有自己的节拍。'],
+        ['聊聊给种子取名','这颗叫低音一号。其他的等发芽再说，免得记混。','那颗没起名的留给你。上次听你弹琴，我回去写了一段低音，下次接给你听。']
       ],
       together: { label:'一起试一段旋律', pose:'guitar', line:'凉拨低音，波奇轻轻弹出两个高音。最后一拍，她们一起留了白。' }
     },
@@ -222,10 +237,58 @@ const GardenData = (() => {
       stops: [[901,622],[988,646]],
       topics: [
         ['聊聊照片','不用看镜头呀。上次你低头给番茄浇水的那张，我就很喜欢。'],
-        ['聊聊唱歌','要是第一句有点紧张，我就站近一点。我们从你喜欢的那段开始。']
+        ['聊聊唱歌','要是第一句有点紧张，我就站近一点。我们从你喜欢的那段开始。'],
+        ['聊聊花朵的颜色','我想给花坛拍一整天。要选封面的话，小一里喜欢晨光还是黄昏？'],
+        ['聊聊没发出去的照片','有一张只有我们在小径上的影子，我舍不得删。','那张我一直没发。想留给我们两个，等下一次拍到同一束光再一起看。']
       ],
       together: { label:'一起拍合照', pose:'wave', line:'喜多把手机举起来，波奇在快门响的那一刻小小地挥了手。' }
     }
+  };
+
+  const bondHearts = [3, 8, 16, 28, 44];
+  const friendContext = {
+    weather: {
+      clear: { nijika:'阳光正好，找个亮一点的地方坐吧！', ryo:'今天连低音听起来都松快些。', kita:'今天的光好柔，叶子边缘都是亮的！' },
+      rain: { nijika:'听，雨滴在打拍子。', ryo:'雨声刚好填进换弦的空拍。', kita:'鞋溅湿了也没关系，靠近一点躲雨吧。' },
+      fog: { nijika:'雾厚的话，贴着小径走就好。', ryo:'雾把远处的声音都滤掉了，只剩低频。', kita:'看不清的话，我就在你旁边。' }
+    },
+    period: {
+      morning:'早上的风还有点凉。', afternoon:'午后的叶影慢慢挪过来了。',
+      dusk:'再坐一会儿就能看见灯亮起来。', night:'夜里说话轻一点，草丛里的声音就清楚了。'
+    },
+    uneasy: {
+      nijika:'刚才吓到了吗？先跟着我数四拍，我等你。',
+      ryo:'要是脑子里太吵，就先听这一声。别着急接上。',
+      kita:'小一里，可以先不说话。我们慢慢吸气，再一起呼出去。'
+    }
+  };
+  const shareReplies = {
+    nijika: {
+      pie:'好酥！这一口值得给你挥两下鼓槌！',
+      soup:'凉平常吃的草，原来能熬得这么香呀！',
+      jam:'亮闪闪的，像打到第一拍时亮起来的舞台灯！',
+      roast:'咔嚓一声刚好赶上重拍！再嚼一下试试。',
+      tea:'呼……肩膀一下松了。波奇酱，我们再坐一会儿吧。'
+    },
+    ryo: {
+      pie:'酥皮很好。下次演出分我一块，可以记账。',
+      soup:'前味青草，尾味还挺鲜。嗯，这次我推荐喝。',
+      jam:'颜色像唱片的 B 面。味道比我预想的甜。',
+      roast:'低频扎实，尾音是焦糖。值得再听一遍。',
+      tea:'……嗯。这一拍留白吧。'
+    },
+    kita: {
+      pie:'小一里，嘴角有一小粒草莓！给你纸巾。',
+      soup:'呼，好烫……咦，咽下去以后还有点甜？',
+      jam:'等等，先让我拍一张！真的有星星在勺子里耶。',
+      roast:'好香！嚼着嚼着我就跟着打起拍子了。',
+      tea:'呼……我们刚才是不是同时叹了口气？好舒服。'
+    }
+  };
+  const gardenCompanionship = {
+    nijika: { music:'这拍接得真好！', ripe:'这一株已经能收啦！', blues:'这片蓝叶子很适合慢半拍呢。', rock:'这株也在跟着重拍摇吧！' },
+    ryo: { music:'嗯，这一拍我喜欢。', ripe:'成熟得很准时。可以尝一口吗？', blues:'蓝调的颜色。很耐听。', rock:'这株的低音应该很响。' },
+    kita: { music:'小一里，再弹一遍这句！', ripe:'熟得刚刚好，我想拍一张！', blues:'蓝叶上的露珠像小灯呢。', rock:'这抹颜色也太有舞台感了！' }
   };
 
   const outings = {
@@ -312,5 +375,12 @@ const GardenData = (() => {
     { id: 'clear', name: '晴天微风', icon: 'breeze' }, { id: 'rain', name: '柔和细雨', icon: 'rain' },
     { id: 'fog', name: '静谧薄雾', icon: 'fog' }
   ];
-  return { tracks, soundtracks, vinyl, practiceOrders, seedShelf, postcardLines, crops, variants, cropById, variantById, recipes, recipeById, companionSprite, decor, yardLightModes, journal, visit, visitors, outings, districtAt, paths, directionSigns, migratePosition, ensemble, events, periods, weathers, anomalies, midnightEncore };
+  const seasons = [
+    { id: 'spring', name: '春 · 樱风', icon: 'flower', light: '#f4a8bc' },
+    { id: 'summer', name: '夏 · 萤夏', icon: 'sun', light: '#c6df9a' },
+    { id: 'autumn', name: '秋 · 枫染', icon: 'leaf', light: '#edb677' },
+    { id: 'winter', name: '冬 · 初雪', icon: 'snow', light: '#b4d4ee' }
+  ];
+  const seasonSeconds = 240; // Two complete in-game days.
+  return { seasons, seasonSeconds, tracks, soundtracks, vinyl, practiceOrders, seedShelf, postcardLines, crops, variants, cropById, variantById, recipes, recipeById, companionSprite, companionWalkSprite, bondHearts, friendContext, shareReplies, gardenCompanionship, decor, yardLightModes, journal, visit, visitors, outings, districtAt, paths, directionSigns, migratePosition, ensemble, events, periods, weathers, anomalies, midnightEncore };
 })();
